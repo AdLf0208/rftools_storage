@@ -13,9 +13,9 @@ differences, are in [`FINDINGS.md`](FINDINGS.md).
 publishing (ARCHITECTURE.md §8); the port carries the upstream MIT notice in
 [`LICENSE`](LICENSE) and its provenance in [`LICENSE-NOTICE.md`](LICENSE-NOTICE.md).
 
-**Format: the SDK package (2026-11-18), version 0.2.16.** One flat `.hmod` —
+**Format: the SDK package (2026-11-18), version 0.2.19.** One flat `.hmod` —
 `horizon-mod.toml` + `Cargo.toml` + `src/` + `assets/` + `data/` — built by the
-launcher against SDK nightly **`0a875da91dbb0fdcb7ba8c42c11341aa229af51a`** with
+launcher against SDK nightly **`11cd4438f756aa5ed1fb90802dfde0cf7a9e38be`** with
 horizon-mixins **`e59da9094f0c2fdda6c627fe9eff22dec6a906f0`** (see
 [`## Migration to the SDK format`](#migration-to-the-sdk-format--version-020) and
 [`## Slice 2`](#slice-2--the-storages-menu-version-022),
@@ -32,7 +32,10 @@ horizon-mixins **`e59da9094f0c2fdda6c627fe9eff22dec6a906f0`** (see
 [`## Slice 13`](#slice-13--the-scanners-export-choice-version-0213),
 [`## Slice 14`](#slice-14--the-lists-row-contents-view-version-0214),
 [`## Slice 15`](#slice-15--the-crafting-grids-pattern-and-craft-from-storage-version-0215),
-[`## Slice 16`](#slice-16--the-access-fix-authorization-on-the-scanned-inventories-version-0216)).
+[`## Slice 16`](#slice-16--the-access-fix-authorization-on-the-scanned-inventories-version-0216),
+[`## Slice 17`](#slice-17--the-six-saved-recipes-version-0217),
+[`## Slice 18`](#slice-18--the-handheld-tablet-version-0218),
+[`## Slice 19`](#slice-19--the-ownerless-and-target-authorization-fix-version-0219)).
 The retired `.hnmod` container pinned Horizon `1d63e0a5…` / mixins `5a64af93…`;
 `src/runtime.rs` was byte-identical to the retired
 `mixins/rftoolsstorage/runtime.rs` until the 2026-11-18 review fixes gave it the
@@ -86,7 +89,11 @@ below; `ports/_shared/evidence/rftoolsstorage-e2e/`), and slice 16 is the
 **reviewer's blocked finding** fixed: the scanner belongs to its placer, every
 cell a walk touches must be one the caller may act at and must carry no vanilla
 lock, and a delivery that fails keeps its items and its FE (see
-[`## Slice 16`](#slice-16--the-access-fix-authorization-on-the-scanned-inventories-version-0216)).
+[`## Slice 16`](#slice-16--the-access-fix-authorization-on-the-scanned-inventories-version-0216)),
+and slice 17 adds the **six saved recipes** of the crafting grid's side panel as the
+block's `recipes` key, read and written by `/rftoolsstorage recipes|save|load` (the
+visual ghost panel stays out — see
+[`## Slice 17`](#slice-17--the-six-saved-recipes-version-0217)).
 The gap list below is the rest of the mod.
 
 ## Class + tier and the approach
@@ -263,8 +270,7 @@ None. The two candidates were checked and left alone, on purpose:
   choice** is slice 13, carried as `export`'s saved mode and `select`'s saved cell,
   and its per-row contents view is slice 14, carried as `contents <pos> <target|all>`
   — one row's inventory, or the starred ones for the list's "All routable" line,
-  for free), the
-  **remote/tablet variant**, the XNet access settings (slice 12 carries the star
+  for free), the XNet access settings (slice 12 carries the star
   list but not `InventoryAccessSettings`' per-inventory input/output permissions,
   which need the XNet side), and the claimed-land check
   (`scannerNoRestrictions`; `can_entity_destroy` is a cancellable game event at the
@@ -279,8 +285,10 @@ None. The two candidates were checked and left alone, on purpose:
   `mcjtylib:copy_components` recipe type, which the pin does not have), the
   remote module (`storage_module6`, "DO NOT USE" in the jar's lang) and the
   remote storage block.
-- The type modules (`generic`/`oredict`), the filter module, the dump module, the
-  storage control module, and the tablet. (The **crafting grid** is slice 15: its
+- The type modules (`generic`/`oredict`), the filter module, the dump module and the
+  storage control module. The **tablet's remote scan screen** is slice 18 (the item opens
+  a real menu with the paid scan reply in its title and rows); what stays out is its own
+  GUI list, its `IItemCycler` hotbar list and menu-slot clicks. (The **crafting grid** is slice 15: its
   nine-cell pattern, its readback and the four craft buttons are carried as `grid`
   and `craft`; what stays out is the jar's **six saved recipes** —
   `CraftingGrid`'s `store`/`select` list, memory with no consumer here — and the
@@ -2813,7 +2821,8 @@ answers `not a modular storage`.
 | the remainders (a crafting remainder reaches the player, one a set) | **unit-tested** by the plan and the give loop; the rig's recipes have no remainder |
 | the pattern's cells refuse a write while unlocked, and the pattern survives a relaunch | **tested** — the refusal line and the unchanged readback; the pattern after quit + re-entry (`e2e-crafting.log`) |
 | the pattern does not ride a broken block's item | **unit-tested** — `carried_payload` strips `grid` (`a_broken_storages_item_does_not_carry_the_crafting_pattern`) |
-| the six saved recipes (`CraftingGrid`'s `store`/`select` list) and the visual ghost panel | **not ported** — the six slots are the GUI list's memory (a `block_entity_data`-shaped list with no consumer here), and the panel needs ghost slots, which the pin has none of |
+| the six saved recipes (`CraftingGrid`'s `store`/`select` list) | **tested in slice 17** — the block's `recipes` key, `recipes`/`save`/`load`, Store/Load/overwrite/relaunch and a craft from the loaded cells (`e2e-savedrecipe.log`) |
+| the visual ghost panel | **not ported** — the panel needs ghost slots, which the pin has none of; the memory is the saved `grid`/`recipes` keys and the surface is commands |
 
 ### Deviations this slice adds
 
@@ -3016,13 +3025,462 @@ so the old package read another container's locked inventory, and the 42 legs be
    that log, and a stale copy reports the previous version's count (it said `57 passed` for 0.2.16
    until the log was regenerated); the 0.2.16 run is the one in the table.
 
+## Slice 17 — the six saved recipes (version 0.2.17)
+
+The gap line this slice closes, verbatim from slice 15's coverage table:
+
+> the six saved recipes (`CraftingGrid`'s `store`/`select` list) … **not ported**
+
+**The artefact's rules (read from `1.21_neo` @ `fc1b18a` before any code).** The jar's
+`craftinggrid/CraftingGrid.java`, `RFCraftingRecipe.java`, `CraftingGridInventory.java`,
+`GuiCraftingGrid.java` and `PacketGridSync.java` say:
+
+- `CraftingGrid` owns `recipes = new RFCraftingRecipe[6]`, each initially empty.
+- `storeRecipe(index)` calls `recipe.setRecipe(inventory.getIngredients(), inventory.getResult())`:
+  it **overwrites** that slot with the nine ghost-input cells (`SLOT_GHOSTINPUT + 0..9`,
+  cell 1 the top left) and the ghost-output stack — no append, and empty cells are copied too.
+- `selectRecipe(index)` writes the saved result into `SLOT_GHOSTOUTPUT` and the nine saved
+  ingredients into `SLOT_GHOSTINPUT + 0..9` — an overwrite of the live pattern.
+- `GuiCraftingGrid.store()` and the list's double-click act on `recipeList.getSelected()`
+  (`-1` does nothing) and send the whole grid serverwards; `PacketGridSync` calls
+  `provider.setRecipe(i, stacks)` with `stacks[0] = result`, `stacks[1..10] = inv[0..9]`.
+- `writeToNBT` writes a six-entry `recipes` list of
+  `{Items: [9 stacks], Result: stack, Keep: byte, Int: byte}` (`CraftMode.EXT` = ordinal 0);
+  `readFromNBT` replaces only the entries present.
+
+**Gate 1 was measured before code, not assumed.** `ports/_shared/sdk/0a875da/api-source`
+(`crates/horizon-core/src/nbt.rs:42`) exposes `Tag::{Byte, List, Compound}`, and
+`BlockEntityRef::data`/`merge_data` plus `register_commands`/`run_mod_command` already carry
+the `grid` list and parse `block_pos`/`integer`/`word` (slice 15). The six-recipe list fits the
+same saved compound and the same command surface; gate open. Evidence: this section and
+`ports/_shared/evidence/rftoolsstorage/SLICE-17-PLAN.md`.
+
+### What it does
+
+- **The saved key.** The block entity's compound holds upstream's `recipes` list: six
+  compounds of nine item stacks, the result, `Keep` and `Int`. A slot never stored is a blank
+  compound, which stays `None` on read — so an empty slot refuses a load instead of silently
+  clearing the pattern. `Keep`/`Int` are written with upstream's defaults but no rule reads
+  them: they drive the tablet/crafting-manager automation this port does not carry.
+- **`/rftoolsstorage recipes <pos>`** — the GUI side panel's six result lines
+  (`saved recipes 1=minecraft:stick x4, 2=empty, …`). Free.
+- **`/rftoolsstorage save <pos> <1..6>`** — `CraftingGrid.storeRecipe`: the live nine cells
+  and the recipe table's derived output are written over that slot (a second Store replaces
+  it). Only a locked storage answers, as the jar's ghost cells do; an empty pattern refuses.
+- **`/rftoolsstorage load <pos> <1..6>`** — `CraftingGrid.selectRecipe`: the saved cells are
+  copied back into the live pattern; the output is derived from them on read, as
+  `GuiCraftingGrid.testRecipe` derives the ghost output. An empty slot refuses and changes
+  nothing. Slots are one-based (the GUI's list rows); 0 and 7 are refused.
+- **The visual ghost panel stays not ported.** The pin has no ghost slot kind (slice 15's
+  measurement); the cells are data and the four craft buttons and recipe list are commands.
+  Nothing here fakes a rendered panel.
+
+### Red → green (the rules)
+
+Four rules were written first and stubbed (`store_recipe` → `false`, `select_recipe` → `None`,
+the three reply lines → `""`), and the suite was run **before** implementing them
+(`ports/_shared/evidence/rftoolsstorage/slice17-red.log`, `TEST_EXIT:101`):
+
+```
+thread 'runtime::tests::storing_a_recipe_overwrites_the_slot_and_keeps_all_nine_cells_in_order' panicked at src/runtime.rs:3120:9:
+assertion failed: store_recipe(&mut slots, 0, &cells, Some((sticks.clone(), 4)))
+thread 'runtime::tests::selecting_a_saved_recipe_copies_its_cells_and_an_empty_slot_refuses' panicked at src/runtime.rs:3153:9:
+assertion failed: store_recipe(&mut slots, 5, &cells, Some((sticks, 4)))
+thread 'runtime::tests::the_recipes_readout_names_all_six_slots_and_their_results' panicked at src/runtime.rs:3177:9:
+assertion failed: store_recipe(&mut slots, 0, &cells, Some((sticks.clone(), 4)))
+thread 'runtime::tests::a_selected_recipe_feeds_the_craft_plan_and_consumes_the_saved_cells' panicked at src/runtime.rs:3202:9:
+assertion failed: store_recipe(&mut slots, 1, &cells, Some((sticks, 4)))
+test result: FAILED. 66 passed; 4 failed; 0 ignored; 0 measured; 0 filtered out
+```
+
+Implemented, then **70 passed, 0 failed** (`sdk-test.log`, `slice17-test.log`) — 62 runtime
+(the four new) + 8 glue. The fourth test carries the **consumption** rule: a selected recipe
+feeds `pattern_needs`/`craft_plan`, whose draws take the player's one plank first and the
+storage's three.
+
+### In game (`ports/_shared/evidence/rftoolsstorage-e2e/`)
+
+| Leg | Log | Verdict |
+|---|---|---|
+| default, the launcher-built package | `e2e-savedrecipe.log` | **PASS** + `EXIT:0` |
+| control (the same Nightly without the package) | `e2e-savedrecipe-control.log` | **FAIL** + `EXIT:1` — `{"error":"unknown item rftoolsstorage:storage_scanner"}` |
+| `SAVEDRECIPE_SELFTEST=1` (asserts the loaded recipe made NO sticks) | `e2e-savedrecipe-selftest.log` | **FAIL** + `EXIT:1` — *"the loaded recipe crafted 4 minecraft:stick (sticks 88 -> 92) … so this inverted assertion fails as it must"* |
+
+What the phase asserts, in order (every parsed value in the log): a fresh block's list is six
+empty slots and `load 1` answers `slot 1 is empty` without changing the pattern; an unlocked
+storage refuses a cell write (`lock the storage to change the pattern`); Store of cells 1 and 4
+answers `saved slot 1: pattern 1=minecraft:oak_planks, 4=minecraft:oak_planks ->
+minecraft:stick x4`, the saved `recipes` key reads
+`[{Keep: 0b, Items: [{count: 1, id: "minecraft:oak_planks"}, {}, {}, {…}, …], Int: 0b,
+Result: {count: 4, id: "minecraft:stick"}}, {}, {}, {}, {}, {}]` and the readout names slot 1;
+another empty slot refuses; `grid clear` then `load 1` restores exactly the two cells and the
+derived stick result; `craft 1` answers **`crafted 4 minecraft:stick`**, the player's sticks go
+**88 → 92** and the storage's planks **2 → 0** (one a cell — the output id/count and the
+consumed inputs); the list and the cells survive a relaunch; a second Store **overwrites** slot 1
+with a cobblestone pattern that reads back as `no recipe`; an empty pattern, slots 0 and 7 and
+a barrel all refuse. The control and the inverted selftest prove the assertions can fail.
+
+### Coverage (the families this slice changes)
+
+| Family | State |
+|---|---|
+| the six slots and their `recipes` NBT shape (`Items`/`Result`/`Keep`/`Int`) | **tested** — `saved recipes` readback, the NBT dump and `store_recipe` (`e2e-savedrecipe.log`) |
+| Store overwrites a slot, empty cells included | **tested** — a second Store of cobblestone replaces the stick recipe and reads back `no recipe` (`e2e-savedrecipe.log`); `storing_a_recipe_overwrites_the_slot…` |
+| Load copies the cells back; an empty slot refuses and changes nothing | **tested** — `load 1` restores the stick cells, `load 2` refuses (`e2e-savedrecipe.log`); `select_recipe` |
+| craft from the loaded recipe: output id/count and consumed inputs | **tested** — `crafted 4 minecraft:stick`, sticks 88 → 92, planks 2 → 0 (`e2e-savedrecipe.log`); `a_selected_recipe_feeds_the_craft_plan…` |
+| the ghost cells' locked-only rule on Store/Load | **tested** — an unlocked storage answers `lock the storage to change the pattern` (`e2e-savedrecipe.log`) |
+| the list survives a relaunch | **tested** — `recipes` and `load 1` after quit + re-entry (`e2e-savedrecipe.log`) |
+| refusal of an empty pattern, slots 0/7 and a barrel | **tested** — the four parsed refusals (`e2e-savedrecipe.log`) |
+| `Keep`/`Int` behaviour (tablet/crafting-manager automation) | **not ported** — the bytes are saved with upstream's defaults; no rule reads them (the tablet is a separate gap) |
+| the visual ghost panel | **not ported** — `blocked(no ghost slot kind)`; the pin has no slot that can show an item without storing it |
+
+### Deviation this slice adds
+
+19. **A slot with no recipe refuses instead of clearing the pattern.** Upstream starts with six
+    empty `RFCraftingRecipe`s, so double-clicking an empty row writes nine empty cells (clearing
+    the grid). This port stores a slot only when it was written, and a load of an empty slot
+    answers `slot N is empty` and changes nothing — an inert list row would be indistinguishable
+    from a missing command. The recipe list is still six slots, one-based, and Store still
+    overwrites the named slot with all nine cells.
+
+### Trap this slice paid for
+
+1. **Harness ordering and reply prefixes.** The earlier grid phase ends with an *empty*
+   storage, so this leg seeds its own two planks; and the slot-range refusal is emitted without
+   a block-id prefix, so the prefixed `reply()` filter skips it — those two assertions read the
+   newest chat line directly (`plain_reply`). No product change was needed.
+
+## Slice 18 — the handheld tablet (version 0.2.18)
+
+The gap line this closes is 0.2.17's `### Next slice`: *"the scanner's `rfPerRequest`-priced
+remote/tablet variant gate — check the pin for a handheld menu-opening surface; if none,
+record `blocked(no handheld menu surface)` ... In-game assertion if it lands: give the tablet,
+right-click, read the parsed `/rftoolsstorage scan` reply through it and assert the same FE
+price as the block."* The jar's item is `tablet_scanner` (`StorageScannerTabletItem extends
+RFToolsBase's TabletItem`); its model, texture and lang line are carried from the jar.
+
+**Gate measurement (first, before any code).** The pin `0a875da` SDK
+(`surface.json` hash `e05637790d2a91aaa8075e748e2ca872`) has a stamped item-keyed,
+blockless menu surface, so the gate is **not blocked**:
+
+- `hook:use_item` v2, `scope = { kind: "item", key: "stack" }`, side `both`, fields
+  `stack`, `hand`, `player: u128`, `player_entity_id: i32` →
+  `ItemPart::use_item(&self, HostSide, &mut UseItemEvent<'_>) -> Option<InteractionResult>`.
+  The client half is the client-held-stack read (the clicked held stack); the server half
+  may spend FE and open a screen.
+- `handle:PlayerRef::open_mod_menu` —
+  `fn open_mod_menu(self, &mut dyn ServerHost, MenuKey, Text, Vec<u8>, Option<[i32;3]>, MenuReplace) -> Result<Option<i32>, OpenMenuError>`,
+  "opens content mod menu type ... from anywhere, with no block ... an item's use";
+  its `extra` is the typed `screen_extra_data` a client reads.
+- `handle:ServerHost::open_menu` — `fn open_menu(&mut self, u128, u8, Text, Vec<Option<ItemStack>>, MenuReplace)`,
+  the chest-menu form with a typed title and typed item rows; `menu_set_items`,
+  `menu_clicked` and `MenuSlotPlace` are the rest of the stamped menu surface.
+- `handle:Host::player(u128)`, `PlayerRef::permission_level` and `CommandSource::Player`
+  give the tablet's user the same identity and permission a `/rftoolsstorage scan` has.
+
+**What the slice does.** A right click with `rftoolsstorage:tablet_scanner` resolves a
+scanner — the cell linked in the item's `minecraft:custom_data` as
+`rftoolsstorage.scanner = [x, y, z]`, else the nearest scanner in the caller's reach — checks
+the same owner/reach rule as the command, and calls the **same** `scan_readout` the command
+calls: one `rfPerRequest`, the same radius, sort, search, saved buffer and `no power`
+refusal. It opens a menu whose **title is that exact reply** and whose slots show the
+reply's item rows (built with `runtime::tablet_rows` from the item kinds and counts the
+same readout printed). With no scanner in reach, no power or no permission it refuses and
+opens nothing. All 49 earlier logs stayed green; the three new `TABLET` logs bring the strict
+gate to **52** (`check-e2e-logs.py … --strict`: `logs=52 ok=52`).
+
+**Red proof** (`slice18-red.log`, `cargo test` with the four new rules stubbed):
+
+```
+---- runtime::tests::a_tablet_round_trips_its_typed_menu_state stdout ----
+  left: None
+ right: Some(TabletState { pos: [13, 102, -9], energy: 4900, reply: "…" })
+---- runtime::tests::the_tablet_lists_the_scan_replys_kinds_in_menu_slots stdout ----
+  left: []
+ right: [("minecraft:stone", 64), ("minecraft:dirt", 32)]
+test result: FAILED. 70 passed; 4 failed; 0 ignored
+TEST_EXIT:101
+```
+
+The rules are the versioned typed menu payload (`TabletState`, magic `RFT1`, pos/energy/
+reply with a length prefix so a truncated payload refuses), the reply-to-rows parser and
+the linked-position reader. They are pure (`src/runtime.rs`, no mod_api types) and tested
+before any glue touched the game.
+
+**Green.** 74 tests / 0 failed (`74`, 62 runtime + 8 glue + 4 new);
+`CLIPPY_EXIT:0`; `FMT_EXIT:0`; two `cmp`-identical builds **126,777 B**, SHA-256
+`1803baae4731657b0df53f0e5739f4af3b8d6353ac6839e3c0d8f665796d427b`, 71 entries, no
+packed `Cargo.lock`; `package matches the tree`; `verify-sdk-package.py` **1/1**; the full
+table in [`VALIDATION.md`](VALIDATION.md) §0r.
+
+**The in-game assertion.** Scanner at radius 2 with a chest two blocks away holding
+64 stone and a 5,000 FE buffer; give the tablet, select it, `ctl use-item`, read
+`ctl screen`:
+
+```
+tablet menu title: rftoolsstorage:storage_scanner: minecraft:stone 64 (4900/50000 FE)
+tablet menu rows: minecraft:stone x64
+tablet scan buffer: 5000 -> 4900
+direct scan: rftoolsstorage:storage_scanner: minecraft:stone 64 (4800/50000 FE); buffer now 4800
+tablet with no network: no scanner network in range
+tablet with no network, screen: playing
+PASS + EXIT:0      control EXIT:1      TABLET_SELFTEST=1 EXIT:1
+```
+
+The output id/count and the FE are parsed from the menu title and slot 300, not from the
+absence of an error; the direct scan charges the same `rfPerRequest` for the same row;
+the inverted selftest asserts the tablet saw dirt 32 and paid nothing and fails as it
+must. `check-e2e-logs.py … --strict`: `logs=52 ok=52 missing-exit=0 bad-exit=0`.
+
+### Coverage (the families this slice changes)
+
+| Family | State |
+|---|---|
+| the jar's `tablet_scanner` item, model, texture and lang | **tested** — `ctl give`/`ctl select` and the `use-item` leg (`e2e-tablet.log`); an unknown id is refused in the control leg |
+| client-held-stack read + item-keyed screen surface | **tested** — the menu opens from the held tablet's right click; the pin symbols are quoted above |
+| one `rfPerRequest` charged through the tablet's scan | **tested** — buffer 5000 -> 4900, parsed from the title and `data get block energy` |
+| the parsed scan reply's output id/count in the menu | **tested** — title `minecraft:stone 64` and slot 300 `minecraft:stone x64`; selftest inverts both |
+| same price and reply as the block's own command | **tested** — the direct `/rftoolsstorage scan` answers the same row for the next 100 FE |
+| no scanner in reach refuses | **tested** — `no scanner network in range` and `screen: playing` |
+| linked position in `minecraft:custom_data` | **tested (unit only)** — `a_tablet_link_reads_the_three_cell_coordinates`; no in-game leg writes the component (deviation 21) |
+| typed menu `extra` payload | **not shipped** — the codec and its four tests are in `runtime.rs`, but the pin binds no client screen to a blockless mod menu (deviation 20) |
+| menu-slot clicks driving `request`/`give` | **not ported** — `click-slot` needs a renderer and the headless harness cannot click; both paths are already commands |
+| the tablet's own GUI list and the remote storage block | **not ported** — the jar's tablet list is a screen module; this slice carries the remote scan *readout* only |
+
+### Deviations this slice adds
+
+20. **The shipped screen is a chest menu, not a blockless mod menu.** `PlayerRef::open_mod_menu`
+    opened a server window (`Ok(Some(1))`, measured in the probe) but the client stayed on
+    `screen: playing`: `native_screen` is asked for a *block*, and a tablet has none, so a
+    content menu type with no block-bound screen closes again (`horizon/docs/mods.md`, menu
+    types). The stamped `ServerHost::open_menu` carries the same typed state (a `Text` title
+    and `Vec<Option<ItemStack>>` rows) and does show a screen. The typed `extra` codec stays
+    in `runtime.rs` with its tests for the client screen a later pin may bind; nothing fake
+    is shipped. The menu has 18 slots (2 rows) and shows the nine reply rows from slot 300.
+21. **The tablet binds the nearest scanner in reach when it has no stored link.** Upstream's
+    tablet holds a list of link items (`TabletItem.ITEM_TABLET_DATA`) and opens a chosen
+    remote GUI. This port reads one `minecraft:custom_data` link when present and otherwise
+    walks the same eight-block reach the command uses; a tablet with no scanner in range
+    refuses rather than showing an empty screen. Menu-slot clicks are a gap (above).
+22. **The reply rows are item stacks in slot 300+; the FE is in the title.** Upstream's
+    tablet shows the scanner's own list widget (name, count, sort, search). The pin's menu
+    has typed slots and a typed title but no list widget; the same information the command
+    printed is carried in those two typed places, as every scanner GUI control before this
+    slice is carried as a command.
+
+### Traps this slice paid for
+
+1. **An item use has no command source.** `host.commands().feedback(...)` is silent outside
+   a command hook (the full e2e charged 100 FE but printed no message). All tablet messages
+   go through `PlayerRef::tell`, which is what a player sees.
+2. **The headless rig's floor is at y=100, the player's feet at y=101.** The tablet rig's
+   stand cell needs a floor at `TY-2`; putting it at `TY-1` left the player falling to y=92
+   and `place_held` failed three times with "no visible face".
+3. **`TABLET_MENU` and the menu JSON were removed after the switch** to `open_menu`: a
+   declared-but-unopened menu type is dead content, and clippy `-D warnings` refuses the
+   unused constant/import.
+
+### Next slice
+
+The remaining families are still the ones 0.2.17 named: the scanner's GUI **compact, cycle
+and visible-size** controls need a list widget the pin's fixed slot layout cannot draw
+(`not ported`), and the storage control module / tablet's own list needs a windowed click
+path. The next *portable* slice is the **tablet's linked-block readback**: the link codec is
+already tested (`tablet_linked_pos`); write a link with `/data merge entity` (or a small
+`/rftoolsstorage tablet <pos>` command), right-click a tablet far from the scanner and assert
+it still reaches the linked cell for one `rfPerRequest` while a tablet with a stale link
+refuses. A separate candidate is the **tablet hotbar cycle** (upstream's `IItemCycler.cycle`),
+which can be carried as a command over the item's `custom_data` slot list; it needs no new
+screen, but its in-game assertion must prove a slot switch changes which scan reply is
+shown, not just that the command answered.
+
+## Slice 19 — the ownerless and target authorization fix (version 0.2.19)
+
+This slice closes the reviewer blockers left on PR #1670 after slice 16, at pin
+`11cd443` (the package is re-cut at this pin: `[native] horizon =
+11cd4438f756aa5ed1fb90802dfde0cf7a9e38be`). Each blocker was re-verified against
+the **current** tree before any fix; the review text was treated as untrusted.
+
+### Per-blocker verdicts (current code, before this slice)
+
+| # | Reviewer item | Verdict | Evidence (pre-fix) |
+|---|---|---|---|
+| a1 | Reach check covers the scanner only; an ownerless (pre-0.2.16) scanner keeps the 8-block reach fallback (CodeRabbit major) | **live — fixed** | `src/runtime.rs:420-431` (`scanner_open` `None => may_inspect`); `src/support.rs:1374-1398` (`may_touch` passed `owner = None` for ownerless scanners **and** storages) |
+| a2 | Target access has no caller authorization: raw inventory capabilities, `may_use_item_at` is placement permission only | **live — fixed** | pin `11cd443`: `crates/horizon-client/src/game/modding/native_player_modes.rs:63-77` is `may_build \|\| can_place_on`, no distance, no lock; port `src/support.rs:1460-1468` (`may_act_at`) was therefore vacuous for any builder at any distance. The **lock** half was already fixed in slice 16 (`may_use_target`, `src/support.rs:1439-1454`, on every walk) |
+| b | Request loss (0.2.7–0.2.12): extraction commits before delivery; rejected output write still reports success | **mostly already-fixed (slice 16); one live sub-defect — fixed** | already-fixed: one transaction for pull+give/out-slot (`src/support.rs:2226-2259`), `request_charge` refuses `Delivery::Refused` at no charge (`src/runtime.rs:1059-1068`), and the same shape in give/insert/tick. Live: the player stack was built as `out_count + pulled` (`src/support.rs:2243-2245`), so a same-kind out slot **donated its own contents to the player on top of the pull** |
+| c1 | Routing cost: linear star search every cell of the walk | **live (minor) — fixed** | `src/support.rs:2284` called `is_routable` (a linear `Vec::contains`) per cell of a box up to 68,921 cells. Saved-star **dedup** was already-fixed in slice 12 (`saved_routable`, `src/support.rs:1856-1858`) |
+| c2 | A saved star cannot be removed when its target is unavailable | **live — fixed** | `src/support.rs:2702-2706`: `routable … off` required the capability **and** the target check, so a locked/removed/out-of-reach cell's star was stuck forever (the slice-16 e2e even asserted the refusal) |
+
+### The fix
+
+1. **Ownerless scanners deny non-operators** (`runtime::scanner_open`): the
+   `None` arm is now `op` — no reach fallback. `support::may_touch` branches:
+   scanners go through `scanner_open`, modular storages keep `may_inspect`
+   (their reach rule is unchanged; they touch only the block stood at).
+2. **Target authorization** (`runtime::target_open(may_act, locked,
+   authorized)`, new `TARGET_RANGE = INSPECT_RANGE`): a player caller must be an
+   **operator or within 8 blocks of the cell itself**, on top of `mayUseItemAt`
+   and the lock check, on every walk (`scan`, `contents`, star/select, request,
+   give, insert; the tablet inherits it through `scan_readout`). The tick keeps
+   lock-only (no player exists to authorize). This is the reviewer's interim
+   rule — out-of-reach reads/extraction are operator-only until the SDK grows a
+   real permission query (`blocked(no permission query)` for the upstream
+   claimed-land check stands).
+3. **Delivery counts** (`runtime::delivery_counts`): the player receives
+   exactly `pulled`; only the out-slot fallback is `out_count + pulled`. Both
+   stacks are built inside the walk's transaction, so a stack that cannot be
+   built (past the item's effective limit) still rolls the pull back.
+4. **Star removal needs no target** (`routable_readout`): `off` on a currently
+   starred cell removes it without the capability/target checks (the scanner
+   authorization at the dispatcher already ran). Putting a star **on** still
+   requires a usable, authorized, unlocked inventory.
+5. **Star lookups are a set** (`scan_targets` builds a `HashSet` once per walk).
+
+### Deviation this slice adds
+
+23. **An ownerless scanner is operator-only, and a non-operator may use only
+    target cells within reach.** Upstream has neither rule (it asks claim mods,
+    which the pin cannot query). Both are the review's interim authorization in
+    place of that missing query: a pre-0.2.16/`setblock` scanner in a shared
+    base now needs an operator to drive it, and an owner can no longer read or
+    drain a chest 20 blocks away that they are not standing at. The saved star
+    list, the tick's unattended routing into starred cells (lock still
+    refusing) and every price are unchanged.
+
+### Red → green
+
+Three rules were written/changed first and stubbed to the old behaviour
+(`target_open` ignoring its new `authorized` argument, `delivery_counts`
+returning `out_count + pulled` for both destinations, `scanner_open` keeping
+the reach fallback), and the suite was run **before** implementing them
+(`ports/_shared/evidence/rftoolsstorage/repin-11cd443/slice19-red.log`,
+`TEST_EXIT:101`): `72 passed; 3 failed` — the ownerless, target-authorization
+and delivery-counts tests.
+
+### In game (`ports/_shared/evidence/rftoolsstorage-e2e/`)
+
+| Leg | Log | Verdict |
+|---|---|---|
+| default, the launcher-built 0.2.19 package | `e2e-ownerless.log` | **PASS** + `EXIT:0` |
+| control (the same Nightly without the package) | `e2e-ownerless-control.log` | **FAIL** + `EXIT:1` |
+| `OWNERLESS_SELFTEST=1` (asserts the locked cell's star could NOT be removed) | `e2e-ownerless-selftest.log` | **FAIL** + `EXIT:1` |
+
+What the new legs assert, parsed: `routable … on` on the locked chest is still
+refused (`… is not an inventory in the scan box`); `routable … off` on that
+same locked, pre-starred chest **answers `routable <cell> off`** and the saved
+`routable` list drops the cell while keeping the open chest's star; and a
+request with the out slot holding 5 stone of the requested kind pulls 10 from
+a 128-stone chest into the player's hands as **exactly 10** (not 15), leaves
+the out slot at 5 and the chest at 118, and charges one tenth-price. All
+earlier phases (including slice 16's locked-cell access legs) pass in the same
+run. The ownerless denial and the out-of-reach target denial themselves are
+**unit-proved** (`the_scanner_belongs_to_whoever_placed_it`,
+`a_scanned_cell_must_be_one_the_caller_may_act_at_and_must_be_unlocked`): the
+harness's only player is the single-player host at permission level 4
+(pin `native_player_modes.rs:25`), so no in-game caller can be a non-operator —
+the same limitation slice 16 recorded.
+
+### Coverage (the families this slice changes)
+
+| Family | State |
+|---|---|
+| ownerless scanner denies a non-operator (reach or not); operator allowed | **tested (unit)** — `the_scanner_belongs_to_whoever_placed_it`; in-game non-operator caller impossible in the harness (above) |
+| target cell authorization: out-of-reach non-operator refused; operator/in-reach allowed; lock still refused on every path | **tested (unit + in game)** — `target_open` tests; slice 16's locked/adventure legs still pass (`e2e-ownerless.log`); the tick's lock-only rule unchanged |
+| request delivery: exactly `pulled` reaches the player; a refused delivery keeps items + FE | **tested** — same-kind out-slot leg (player 10, chest 118, out slot 5, one tenth-price); `delivery_counts` + `a_delivery_that_failed_costs_nothing_and_takes_nothing` (unit) |
+| star removal on an unavailable (locked) target; star-on still gated | **tested in game** — `routable … off` answers and the saved list drops the cell; `on` refused (`e2e-ownerless.log`); `OWNERLESS_SELFTEST` inverts it |
+| star lookup cost (set, not per-cell linear scan) | **tested by reuse** — all routing legs pass; no behavioural change to pin beyond the lookup shape |
+| the claimed-land check as upstream asks it | **blocked(no permission query)** — unchanged (slice 5/16) |
+
+### Next slice
+
+The remaining families are still the ones 0.2.18 named: the scanner's GUI
+**compact, cycle and visible-size** controls need a list widget the pin's fixed
+slot layout cannot draw (`not ported`), and the tablet's own list needs a
+windowed click path. The next *portable* slice is the **tablet's linked-block
+readback**: `tablet_linked_pos` is tested; write a link with `/data merge
+entity` (or a small `/rftoolsstorage tablet <pos>` command), right-click a
+tablet far from the scanner and assert it still reaches the linked cell for
+one `rfPerRequest` while a tablet with a stale link refuses. A separate
+candidate is the **tablet hotbar cycle** (`IItemCycler.cycle`) as a command
+over the item's `custom_data` slot list, proved by a slot switch changing
+which scan reply is shown.
+
 ## Verification
 
-Skills: superpowers/using-superpowers, test-driven-development, systematic-debugging, verification-before-completion (and, for the earlier slices, brainstorming, writing-plans); BeautifulRust/rust-best-practices
+Skills: superpowers/using-superpowers, brainstorming, writing-plans, test-driven-development, systematic-debugging, verification-before-completion; BeautifulRust/rust-best-practices, rust-review
 
 Full evidence in [`VALIDATION.md`](VALIDATION.md); the e2e logs are in
 `ports/_shared/evidence/rftoolsstorage-e2e/` (the game legs) and
 `ports/_shared/evidence/rftoolsstorage/` (the ladder, package and fits).
+
+**0.2.19 — the ownerless and target authorization fix (2026-12-11, pin `11cd443`)**
+
+| Step | Command | Result |
+|---|---|---|
+| Red proof (rules) | `cargo test` with `scanner_open`/`target_open`/`delivery_counts` stubbed to the old behaviour | **FAILED. 72 passed; 3 failed**, `TEST_EXIT:101` (`repin-11cd443/slice19-red.log`) |
+| Runtime + glue tests | `cargo test` (slot, remote) | **75 passed**, 0 failed (`slice19-test.log`, `sdk-test.log`) |
+| Lints | `cargo clippy --all-targets -- -D warnings` (slot, remote) | `CLIPPY_EXIT:0`, 0 warnings (`slice19-clippy.log`) |
+| Formatting | `rustfmt --edition 2024 --check src/{lib,support,runtime}.rs` | `FMT_EXIT:0` |
+| SDK gate | `cargo horizon-mod check` (`BUILD_LOCAL=1`) | `TREE_CHECK_EXIT:0` — *"uses 594 items of the API … Made for 11cd443."* (`slice19-tree-check.log`) |
+| Package | `rm -f Cargo.lock && cargo horizon-mod build`, twice | **128,685 B**, SHA-256 `40a927d850cb5c3577c1f0136f6d759f7d643ce4864ab89edd7063169b355706`, **`cmp`-identical** (`slice19-build-1.log`, `slice19-build-2.log`); docs edited before the build, gate says `package matches the tree` |
+| Package check | `cargo horizon-mod check rftoolsstorage.hmod` | `rftoolsstorage 0.2.19 (native-mod, format native-1/11cd443…/e59da90…, for 26.3)`, **128,685 bytes**, `40a927d8…5706`, `FILE_CHECK_EXIT:0` (`slice19-build-2.log`) |
+| Entries | `unzip -l rftoolsstorage.hmod` | **71 files**, no `Cargo.lock` |
+| fits, the pin | `cargo horizon-mod fits … --build 11cd4438…38be` | `11cd443  made for`, `FITS_PIN_EXIT:0` |
+| fits, another build | `cargo horizon-mod fits … --build 0b14f8ac…ca4` | `FITS_OTHER_EXIT:1` — items since removed at that build (`MenuScreenEvent.menu`, `profiling::Guard`); correctly refused |
+| launcher build | `BUILD_LOCAL=1 ports/tools/launcher-game.sh build rftoolsstorage` | `Compiling rftoolsstorage (1 of 1)`, tag `native-11cd443-877d9165219d`, `LAUNCHER_BUILD_EXIT:0` (`slice19-launcher-build.log`) |
+| in game | `build-slot.sh e2e … -- bash tools/e2e.sh` (`CONTROL_GAME=`, `BUILD_LOCAL=1`) | **PASS** + `EXIT:0` (`rftoolsstorage-e2e/e2e-ownerless.log`) — all earlier phases plus the locked-star removal and same-kind out-slot legs |
+| control | the same leg on the Nightly without the package | **FAIL** + `EXIT:1` (`{"error":"unknown item rftoolsstorage:storage_scanner"}`) |
+| selftest | `OWNERLESS_SELFTEST=1` (asserts the locked cell's star could NOT be removed) | **FAIL** + `EXIT:1` — *"routable off answered '… routable 16 102 -7 off' and removed the locked cell's star …"* |
+| e2e gate | `check-e2e-logs.py rftoolsstorage-e2e --strict` | `logs=66 ok=66 missing-exit=0 bad-exit=0`, exit 0 |
+| slice gate | `check-slice.py rftoolsstorage --strict` | `ok rftoolsstorage: pin, ladder, both verdicts, notes`, exit 0 |
+| package gate | `verify-sdk-package.py rftoolsstorage` | `1/1 package(s) verified`, exit 0 (`package matches the tree`, `75 passed`, R9) |
+| recipe types | `check-recipe-types.py rftoolsstorage` | `rftoolsstorage: ok`, exit 0 |
+| skills gate | `check-skills.py --notes ports/rftoolsstorage --strict` | PASS |
+
+**0.2.18 — the handheld tablet (2026-11-25, pin `0a875da`)**
+
+| Step | Command | Result |
+|---|---|---|
+| Red proof (rules) | `cargo test` with the four new rules stubbed | **FAILED. 70 passed; 4 failed**, `TEST_EXIT:101` (`slice18-red.log`) |
+| Runtime + glue tests | `cargo test` | **74 passed**, 0 failed (`sdk-test.log`, `slice18-test.log`, `TEST_EXIT:0`) — 62 runtime + 8 glue + 4 new |
+| Lints | `cargo clippy --all-targets -- -D warnings` | `CLIPPY_EXIT:0`, 0 warnings (`slice18-clippy.log`) |
+| Formatting | `rustfmt --edition 2024 --check src/{lib,support,runtime}.rs` | `FMT_EXIT:0` (`slice18-fmt.log`, first check's wrap diffs formatted locally) |
+| SDK gate | `cargo horizon-mod check` | `TREE_CHECK_EXIT:0` — *"uses … items of the API … Made for 0a875da."* (`slice18-tree-check.log`) |
+| Package | `rm -f Cargo.lock && cargo horizon-mod build`, twice | **126,777 B**, SHA-256 `1803baae4731657b0df53f0e5739f4af3b8d6353ac6839e3c0d8f665796d427b`, **`cmp`-identical** (`slice18-build-1.log`, `slice18-build-2.log`); docs edited before the build, gate says `package matches the tree` |
+| Package check | `cargo horizon-mod check rftoolsstorage.hmod` | `rftoolsstorage 0.2.18 (native-mod, format native-1/0a875da…/e59da90…, for 26.3)`, **126,777 bytes**, `1803baae…427b`, `FILE_CHECK_EXIT:0` (`slice18-check.log`) |
+| Entries | `unzip -l rftoolsstorage.hmod` | **71 files**, no `Cargo.lock` |
+| fits, the pin | `cargo horizon-mod fits … --build 0a875da91…51a` | `0a875da  made for`, `FITS_PIN_EXIT:0` (full SHA) |
+| fits, another build | `cargo horizon-mod fits … --build 0b14f8ac…ca4` | `0b14f8a  fits`, `FITS_OTHER_EXIT:0` |
+| launcher build | `BUILD_LOCAL=1 ports/tools/launcher-game.sh build rftoolsstorage` | `Compiling rftoolsstorage (1 of 1)`, tag `native-0a875da-07587814ddf0` at first build; final build in `slice18-launcher-build.log`, `LAUNCHER_BUILD_EXIT:0` |
+| in game | `build-slot.sh run … --step e2e -- … tools/e2e.sh` | **PASS** + `EXIT:0` (`rftoolsstorage-e2e/e2e-tablet.log`) |
+| control | the same leg on the Nightly without the package | **FAIL** + `EXIT:1` (`{"error":"unknown item rftoolsstorage:storage_scanner"}`) |
+| selftest | `TABLET_SELFTEST=1` (asserts the tablet saw dirt 32 and paid nothing) | **FAIL** + `EXIT:1` — *"the tablet named '… minecraft:stone 64 (4900/50000 FE)' and charged 100 FE …"* |
+| e2e gate | `check-e2e-logs.py rftoolsstorage-e2e --strict` | `logs=52  ok=52  missing-exit=0  bad-exit=0`, exit 0 |
+| package gate | `verify-sdk-package.py rftoolsstorage` | `1/1 package(s) verified`, exit 0 (`package matches the tree`, `74 passed`, R9) |
+| skills gate | `check-skills.py --notes ports/rftoolsstorage --strict` | PASS |
+
+**0.2.17 — the six saved recipes (2026-11-24, pin `0a875da`)**
+
+| Step | Command | Result |
+|---|---|---|
+| Red proof (rules) | `cargo test` with `store_recipe`/`select_recipe`/the three reply lines stubbed | **FAILED. 66 passed; 4 failed**, `TEST_EXIT:101` (`slice17-red.log`); quoted above |
+| Runtime + glue tests | `cargo test` | **70 passed**, 0 failed (`sdk-test.log`, `slice17-test.log`, `TEST_EXIT:0`) — 62 runtime + 8 glue |
+| Lints | `cargo clippy --all-targets -- -D warnings` | `CLIPPY_EXIT:0`, 0 warnings (`slice17-clippy.log`) |
+| Formatting | `rustfmt --edition 2024 --check src/{lib,support,runtime}.rs` | `FMT_EXIT:0` (`slice17-fmt.log`; the first check listed wrap diffs, the local `rustfmt` formatted the three files, re-run green) |
+| SDK gate | `cargo horizon-mod check` | `TREE_CHECK_EXIT:0` — *"uses 564 items of the API (5 Part kinds, 2 capabilitys, 160 fields or variants, 18 hooks, 53 hook arguments, 2 macros, 175 methods, 29 traits, 120 types). Made for 0a875da."* (`slice17-tree-check.log`) |
+| Package | `rm -f Cargo.lock && cargo horizon-mod build`, twice | **120,267 B**, SHA-256 `1ddb0fe919428f04951bab900899ed3bd51e4377415a9c598091abb194c46bee`, **`cmp`-identical** (`slice17-build-1.log`, `slice17-build-2.log`); README and manifest description edited before the build, gate says `package matches the tree` |
+| Package check | `cargo horizon-mod check rftoolsstorage.hmod` | `rftoolsstorage 0.2.17 (native-mod, format native-1/0a875da…/e59da90…, for 26.3)`, **120,267 bytes**, `1ddb0fe9…46bee`, `FILE_CHECK_EXIT:0` (`slice17-check.log`) |
+| Entries | `unzip -l rftoolsstorage.hmod` | **67 files**, no `Cargo.lock`; `src/runtime.rs` byte-identical (`8c0d7d0c767b`) |
+| fits, the pin | `cargo horizon-mod fits rftoolsstorage.hmod --build 0a875da91…51a` | `0a875da  made for`, **FITS_PIN_EXIT:0** (`slice17-fits.log`; full SHA because the GitHub releases API answered 404 for short-name resolution — the full SHA uses the local SDK cache) |
+| fits, another build | `cargo horizon-mod fits rftoolsstorage.hmod --build 0b14f8ac…ca4` | `0b14f8a  fits`, **FITS_OTHER_EXIT:0** (`slice17-fits.log`) |
+| launcher build | `ports/tools/launcher-game.sh build rftoolsstorage` (no stale `native-*` tag carried this mod) | `Compiling rftoolsstorage (1 of 1)`, tag `native-0a875da-6c29106fa385`, `LAUNCHER_BUILD_EXIT:0` (`slice17-launcher-build.log`) |
+| in game | `build-slot.sh run --job W1-rftoolsstorage --port ports/rftoolsstorage --step e2e -- … tools/e2e.sh` (`CONTROL_GAME=`) | **PASS** + `EXIT:0` (`rftoolsstorage-e2e/e2e-savedrecipe.log`) |
+| control | the same leg on the Nightly without the package | **FAIL** + `EXIT:1` (`{"error":"unknown item rftoolsstorage:storage_scanner"}`, `e2e-savedrecipe-control.log`) |
+| selftest (this slice) | `SAVEDRECIPE_SELFTEST=1` (asserts the loaded recipe made NO sticks) | **FAIL** + `EXIT:1` — *"sticks 88 -> 92 … so this inverted assertion fails as it must"* (`e2e-savedrecipe-selftest.log`) |
+| e2e gate | `python3 ports/tools/check-e2e-logs.py rftoolsstorage-e2e --strict` | `logs=49  ok=49  missing-exit=0  bad-exit=0`, exit 0 |
+| package gate | `python3 ports/tools/verify-sdk-package.py rftoolsstorage` | `1/1 package(s) verified`, exit 0 (all checks `ok`, `package matches the tree`, `70 passed`, R9) |
+| recipe types | `python3 ports/tools/check-recipe-types.py rftoolsstorage` | `rftoolsstorage: ok`, exit 0 |
+| skills gate | `python3 ports/tools/check-skills.py --notes ports/rftoolsstorage --strict` | PASS |
 
 **0.2.16 — the access fix (2026-11-23, pin `0a875da`)**
 

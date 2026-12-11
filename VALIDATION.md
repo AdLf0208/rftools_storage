@@ -2,10 +2,12 @@
 
 Slice 1 (the `modular_storage` block with a tier-1 storage module).
 
-**Version 0.2.16 is the current SDK package (2026-11-23):** one flat `.hmod`, SDK
-nightly `0a875da91dbb0fdcb7ba8c42c11341aa229af51a`, mixins
-`e59da9094f0c2fdda6c627fe9eff22dec6a906f0`. **§0p is this slice's evidence (the
-reviewer's blocked access finding) and is where slice 16's in-game legs are**; **§0o is slice 15's
+**Version 0.2.19 is the current SDK package (2026-12-11):** one flat `.hmod`, SDK
+nightly `11cd4438f756aa5ed1fb90802dfde0cf7a9e38be`, mixins
+`e59da9094f0c2fdda6c627fe9eff22dec6a906f0`. **§0s is this slice's evidence (the ownerless
+and target authorization fix, PR #1670)**; **§0r is the handheld
+tablet)**; **§0q is slice 17's evidence (the six saved
+recipes)**; **§0p is slice 16's evidence (the reviewer's blocked access finding)**; **§0o is slice 15's
 (the crafting grid's pattern and craft-from-storage)**; **§0n is
 slice 14's evidence (the scanner list's row contents view)**, **§0l is
 slice 12's evidence (the scanner's routable star list)**, **§0m is
@@ -24,6 +26,145 @@ history. The 0.2.x `tools/e2e.sh` runs on a launcher-built game
 Every command below ran through `ports/tools/build-slot.sh` (a lease per step);
 in 0.1.0 compile steps forwarded to the second machine and game legs ran locally
 because the script uses `--offscreen`.
+
+## 0s. The ownerless and target authorization fix — version 0.2.19 (2026-12-11, pin 11cd443)
+
+Slice 19 closes the PR #1670 reviewer blockers left after slice 16, each
+re-verified against the current tree first (per-blocker verdict table in
+`notes.md`, "Slice 19"): ownerless scanners deny non-operators,
+`target_open` gains the reach/operator authorization `mayUseItemAt` lacks at
+this pin, a same-kind out slot no longer donates its stack to the requesting
+player (`delivery_counts`), a saved star can be removed when its target is
+unavailable, and star lookups use a per-walk set. The package is re-cut at
+pin `11cd443`. Evidence under `ports/_shared/evidence/rftoolsstorage/repin-11cd443/`
+and `ports/_shared/evidence/rftoolsstorage-e2e/e2e-ownerless*.log`.
+
+| Step | Command | Result | Log |
+|---|---|---|---|
+| red proof (rules) | `cargo test` with the three rules stubbed to the old behaviour | **FAILED. 72 passed; 3 failed**, `TEST_EXIT:101` | `slice19-red.log` |
+| tests | `cargo test` (slot, remote) | **75 passed**, 0 failed | `slice19-test.log`, `sdk-test.log` |
+| lints | `cargo clippy --all-targets -- -D warnings` (slot, remote) | **CLIPPY_EXIT:0**, 0 warnings | `slice19-clippy.log` |
+| format | `rustfmt --edition 2024 --check src/{lib,support,runtime}.rs` | **FMT_EXIT:0** | — |
+| SDK gate | `cargo horizon-mod check` (`BUILD_LOCAL=1`, local SDK base) | **TREE_CHECK_EXIT:0** — *"…uses 594 items of the API … Made for 11cd443."* | `slice19-tree-check.log` |
+| package | `rm -f Cargo.lock && cargo horizon-mod build`, twice | **128,685 B**, SHA-256 `40a927d850cb5c3577c1f0136f6d759f7d643ce4864ab89edd7063169b355706`, **`cmp`-identical**; docs edited before the build | `slice19-build-1.log`, `slice19-build-2.log` |
+| package check | `cargo horizon-mod check rftoolsstorage.hmod` | `rftoolsstorage 0.2.19 (native-mod, format native-1/11cd443…/e59da90…, for 26.3)`, **128,685 bytes**, `40a927d8…5706`, `FILE_CHECK_EXIT:0` | `slice19-build-2.log` |
+| entries | `unzip -l rftoolsstorage.hmod` | **71 files**, no `Cargo.lock` | — |
+| fits, the pin | `cargo horizon-mod fits … --build 11cd4438…38be` | `11cd443  made for`, **FITS_PIN_EXIT:0** | `slice19-build-2.log` |
+| fits, another build | `cargo horizon-mod fits … --build 0b14f8ac…ca4` | **FITS_OTHER_EXIT:1** — items removed since that build (`MenuScreenEvent.menu`, `profiling::Guard`); correctly refused | `slice19-build-2.log` |
+| launcher build | `BUILD_LOCAL=1 ports/tools/launcher-game.sh build rftoolsstorage` | `Compiling rftoolsstorage (1 of 1)`, tag `native-11cd443-877d9165219d`, `LAUNCHER_BUILD_EXIT:0` | `slice19-launcher-build.log` |
+| in game | `build-slot.sh e2e … -- bash tools/e2e.sh` (`CONTROL_GAME=`, `BUILD_LOCAL=1`: the script names the campaign-root absolute path) | **PASS** + `EXIT:0` | `rftoolsstorage-e2e/e2e-ownerless.log` |
+| control | the same leg on the Nightly without the package | **FAIL** + `EXIT:1` (`{"error":"unknown item rftoolsstorage:storage_scanner"}`) | `e2e-ownerless-control.log` |
+| selftest | `OWNERLESS_SELFTEST=1` (asserts the locked cell's star could NOT be removed) | **FAIL** + `EXIT:1` | `e2e-ownerless-selftest.log` |
+| e2e gate | `check-e2e-logs.py rftoolsstorage-e2e --strict` | `logs=66 ok=66 missing-exit=0 bad-exit=0`, exit 0 | — |
+| slice gate | `check-slice.py rftoolsstorage --strict` | exit 0 | — |
+
+Scoped `BUILD_LOCAL=1` steps: `cargo horizon-mod check/build/fits` (the SDK
+base is a local absolute path the remote runner cannot use — its first
+forwarded attempt tried to download the SDK and was refused), the launcher
+build, and the e2e legs (`tools/e2e.sh` names `/home/adlf/Desktop/...`).
+Unit tests and clippy ran forwarded to the remote slot with `BUILD_LOCAL`
+unset.
+
+## 0r. The handheld tablet — version 0.2.18 (2026-11-25)
+
+Slice 18 closes the gate 0.2.17's `### Next slice` left open: the jar's
+`rftoolsstorage:tablet_scanner` is a real remote screen. The pin's item-keyed,
+blockless menu surface is measured in `notes.md`, slice 18, and the plan is at
+`ports/_shared/evidence/rftoolsstorage/SLICE-18-PLAN.md`. The tablet's right click
+runs the **same** `scan_readout` a `/rftoolsstorage scan` runs (one `rfPerRequest`),
+and opens a menu whose title is that reply and whose slots show its rows.
+`PlayerRef::open_mod_menu` opened a server window but no client screen (the pin's
+`native_screen` is block-bound), so the shipped surface is `ServerHost::open_menu`'s
+typed title and item rows — deviation 20 in `notes.md`.
+
+| Step | Command | Result | Log |
+|---|---|---|---|
+| red proof (rules) | `cargo test` with the four new rules stubbed | **FAILED. 70 passed; 4 failed**, `TEST_EXIT:101` | `slice18-red.log` |
+| tests | `cargo test` | `running 74 tests` → **74 passed**, 0 failed (62 runtime + 8 glue + 4 new) | `sdk-test.log`, `slice18-test.log` |
+| lints | `cargo clippy --all-targets -- -D warnings` | **CLIPPY_EXIT:0**, 0 warnings | `slice18-clippy.log` |
+| format | `rustfmt --edition 2024 --check src/{lib,support,runtime}.rs` | **FMT_EXIT:0** | `slice18-fmt.log` |
+| SDK gate | `cargo horizon-mod check` | **TREE_CHECK_EXIT:0** — *"… Made for 0a875da."* | `slice18-tree-check.log` |
+| package | `rm -f Cargo.lock && cargo horizon-mod build`, twice | **126,777 B**, SHA-256 `1803baae4731657b0df53f0e5739f4af3b8d6353ac6839e3c0d8f665796d427b`, **`cmp`-identical**; docs edited before the build | `slice18-build-1.log`, `slice18-build-2.log` |
+| package check | `cargo horizon-mod check rftoolsstorage.hmod` | `rftoolsstorage 0.2.18 (native-mod, format native-1/0a875da…/e59da90…, for 26.3)`, **126,777 bytes**, `1803baae…427b`, `FILE_CHECK_EXIT:0` | `slice18-check.log` |
+| entries | `unzip -l rftoolsstorage.hmod` | **71 files**, no `Cargo.lock` | — |
+| fits, the pin | `cargo horizon-mod fits … --build 0a875da91…51a` | `0a875da  made for`, **FITS_PIN_EXIT:0** (full SHA) | `slice18-fits.log` |
+| fits, another build | `cargo horizon-mod fits … --build 0b14f8ac…ca4` | `0b14f8a  fits`, **FITS_OTHER_EXIT:0** | `slice18-fits.log` |
+| launcher build | `BUILD_LOCAL=1 ports/tools/launcher-game.sh build rftoolsstorage` | `Compiling rftoolsstorage (1 of 1)`, `LAUNCHER_BUILD_EXIT:0`, no stale `native-*` tag carrying this mod | `slice18-launcher-build.log` |
+| in game | `build-slot.sh run … --step e2e -- … tools/e2e.sh` | **PASS** + `EXIT:0` | `rftoolsstorage-e2e/e2e-tablet.log` |
+| control | the same leg on the Nightly without the package | **FAIL** + `EXIT:1` (`{"error":"unknown item rftoolsstorage:storage_scanner"}`) | `e2e-tablet-control.log` |
+| selftest | `TABLET_SELFTEST=1` (asserts the tablet saw dirt 32 and paid nothing) | **FAIL** + `EXIT:1` — *"the tablet named '… minecraft:stone 64 (4900/50000 FE)' and charged 100 FE …"* | `e2e-tablet-selftest.log` |
+| e2e gate | `check-e2e-logs.py rftoolsstorage-e2e --strict` | `logs=52  ok=52  missing-exit=0  bad-exit=0`, exit 0 | — |
+| package gate | `verify-sdk-package.py rftoolsstorage` | `1/1 package(s) verified`, exit 0 (`package matches the tree`, `74 passed`, R9) | — |
+| recipe types | `python3 ports/tools/check-recipe-types.py rftoolsstorage` | `rftoolsstorage: ok`, exit 0 | — |
+| skills gate | `check-skills.py --notes ports/rftoolsstorage --strict` | PASS | — |
+
+The TABLET phase's transcript (abridged; every `ctl` reply is in the log):
+
+```
+tablet rig radius: rftoolsstorage:storage_scanner: radius 2
+tablet menu title: rftoolsstorage:storage_scanner: minecraft:stone 64 (4900/50000 FE)
+tablet menu rows: minecraft:stone x64
+tablet scan buffer: 5000 -> 4900
+direct scan: rftoolsstorage:storage_scanner: minecraft:stone 64 (4800/50000 FE); buffer now 4800
+tablet with no network: no scanner network in range
+tablet with no network, screen: playing
+```
+
+The rig: scanner at radius 2, a chest two blocks away with 64 stone, buffer 5,000; the
+tablet is given and selected, `ctl use-item` right-clicks it, and the title and slot 300
+are parsed from `ctl screen` — the output id/count and the FE are asserted, not the
+absence of an error. A direct `/rftoolsstorage scan` on the same scanner charges the same
+100 FE for the same row (the differential); with the player 30 blocks away the tablet
+answers `no scanner network in range` and no screen opens. The inverted
+`TABLET_SELFTEST=1` asserts dirt 32 and no charge, and ends `FAIL:` + `EXIT:1`.
+
+## 0q. The six saved recipes — version 0.2.17 (2026-11-24)
+
+Slice 17 closes the gap `notes.md` carried since slice 15: the jar's
+`CraftingGrid.recipes` — six saved recipes written by `storeRecipe`, loaded by
+`selectRecipe` — are the modular storage's `recipes` compound (upstream's
+`{Items, Result, Keep, Int}` shape for each of six slots), read and written by
+`/rftoolsstorage recipes|save|load`. The visual ghost panel stays out (the pin has
+no ghost slot kind). The artefact's rules and the gate measurement are in
+`notes.md`, slice 17, and the plan is at
+`ports/_shared/evidence/rftoolsstorage/SLICE-17-PLAN.md`.
+
+| Step | Command | Result | Log |
+|---|---|---|---|
+| red proof (rules) | `cargo test` with the four new rules stubbed | **FAILED. 66 passed; 4 failed**, `TEST_EXIT:101` | `slice17-red.log` |
+| tests | `cargo test` | `running 70 tests` → **70 passed**, 0 failed (62 runtime + 8 glue) | `sdk-test.log`, `slice17-test.log` |
+| lints | `cargo clippy --all-targets -- -D warnings` | **CLIPPY_EXIT:0**, 0 warnings | `slice17-clippy.log` |
+| format | `rustfmt --edition 2024 --check src/{lib,support,runtime}.rs` | **FMT_EXIT:0** | `slice17-fmt.log` |
+| SDK gate | `cargo horizon-mod check` | **TREE_CHECK_EXIT:0** — *"…uses 564 items of the API (… 175 methods, 29 traits, 120 types). Made for 0a875da."* | `slice17-tree-check.log` |
+| package | `rm -f Cargo.lock && cargo horizon-mod build`, twice | **120,267 B**, SHA-256 `1ddb0fe919428f04951bab900899ed3bd51e4377415a9c598091abb194c46bee`, **`cmp`-identical**; docs edited before the build | `slice17-build-1.log`, `slice17-build-2.log` |
+| package check | `cargo horizon-mod check rftoolsstorage.hmod` | `rftoolsstorage 0.2.17 (native-mod, format native-1/0a875da…/e59da90…, for 26.3)`, **120,267 bytes**, `1ddb0fe9…46bee`, **FILE_CHECK_EXIT:0** | `slice17-check.log` |
+| entries | `unzip -l rftoolsstorage.hmod` | **67 files**, no `Cargo.lock`; `src/runtime.rs` byte-identical (`8c0d7d0c767b`) | — |
+| fits, the pin | `cargo horizon-mod fits … --build 0a875da91…51a` | `0a875da  made for`, **FITS_PIN_EXIT:0** (full SHA: the GitHub releases API answered 404 for short names) | `slice17-fits.log` |
+| fits, another build | `cargo horizon-mod fits … --build 0b14f8ac…ca4` | `0b14f8a  fits`, **FITS_OTHER_EXIT:0** | `slice17-fits.log` |
+| launcher build | `ports/tools/launcher-game.sh build rftoolsstorage` | `Compiling rftoolsstorage (1 of 1)`, tag `native-0a875da-6c29106fa385`, exit 0 | `slice17-launcher-build.log` |
+| in game | `build-slot.sh run --job W1-rftoolsstorage --port ports/rftoolsstorage --step e2e -- … tools/e2e.sh` | **PASS** + `EXIT:0` | `rftoolsstorage-e2e/e2e-savedrecipe.log` |
+| control | the same leg on the Nightly without the package | **FAIL** + `EXIT:1` (`{"error":"unknown item rftoolsstorage:storage_scanner"}`) | `e2e-savedrecipe-control.log` |
+| selftest | `SAVEDRECIPE_SELFTEST=1` (asserts the loaded recipe made NO sticks) | **FAIL** + `EXIT:1` — *"sticks 88 -> 92 … so this inverted assertion fails as it must"* | `e2e-savedrecipe-selftest.log` |
+| e2e gate | `check-e2e-logs.py rftoolsstorage-e2e --strict` | `logs=49  ok=49  missing-exit=0  bad-exit=0`, exit 0 | — |
+| package gate | `verify-sdk-package.py rftoolsstorage` | `1/1 package(s) verified`, exit 0 (`package matches the tree`, `70 passed`, R9) | — |
+| skills gate | `check-skills.py --notes ports/rftoolsstorage --strict` | PASS | — |
+
+The SAVEDRECIPE phase's transcript (abridged; every `ctl` reply is in the log):
+
+```
+saved recipes (fresh block): rftoolsstorage:modular_storage: saved recipes 1=empty, …, 6=empty
+load a slot with no saved recipe: … slot 1 is empty
+save slot 1: … saved slot 1: pattern 1=minecraft:oak_planks, 4=minecraft:oak_planks -> minecraft:stick x4
+saved recipes key: [{Keep: 0b, Items: [{count: 1, id: "minecraft:oak_planks"}, {}, {}, {…}, …], Int: 0b, Result: {count: 4, id: "minecraft:stick"}}, {}, {}, {}, {}, {}]
+load slot 1: … loaded slot 1: pattern 1=minecraft:oak_planks, 4=minecraft:oak_planks -> minecraft:stick x4
+before the craft: sticks 88, storage planks 2
+craft the loaded recipe: … crafted 4 minecraft:stick
+after the craft: sticks 92, storage planks 0
+saved recipes after the relaunch: … saved recipes 1=minecraft:stick x4, 2=empty, …, 6=empty
+overwrite slot 1: … saved slot 1: pattern 1=minecraft:cobblestone -> no recipe
+save slot 7: the recipe list has slots 1 to 6
+recipes on a barrel: minecraft:barrel: not a modular storage
+```
 
 ## 0p. The access fix — version 0.2.16 (2026-11-23)
 

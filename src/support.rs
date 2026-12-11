@@ -19,6 +19,7 @@
 //! them back (`StorageItem`). A break the port cannot carry (creative, a refused
 //! tool, a piston, water, an explosion) keeps the vanilla spill.
 
+use std::collections::HashSet;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -29,28 +30,32 @@ use mod_api::{
     Command, CommandArgumentValue, CommandSource, Compound, Flow, Hand, Host, HostSide,
     HostTransaction, ITEMS, Identifier, InteractionResult, ItemKey, ItemPart, ItemResource,
     ItemStack, LevelHost, LevelRef, LevelSide, MenuButtonEvent, MenuContainer, MenuPart,
-    MenuSlotRulesEvent, ModContainer, OnBlockPlacedByEvent, OnDestroyedByPlayerEvent,
-    PlayerContainerOpenEvent, PlayerRef, RecipeInput, RecipeMatch, RegisterCommandsEvent,
-    Registrar, RegistrationContext, RightClickBlockEvent, RunModCommandEvent, Screen,
-    ScreenClickEvent, ScreenDrawEvent, ScreenEvent, ServerHost, Tag, Text, Transaction,
+    MenuReplace, MenuSlotRulesEvent, ModContainer, OnBlockPlacedByEvent, OnDestroyedByPlayerEvent,
+    PermissionLevel, PlayerContainerOpenEvent, PlayerRef, RecipeInput, RecipeMatch,
+    RegisterCommandsEvent, Registrar, RegistrationContext, RightClickBlockEvent,
+    RunModCommandEvent, Screen, ScreenClickEvent, ScreenDrawEvent, ScreenEvent, ServerHost, Tag,
+    Text, Transaction, UseItemEvent,
 };
 
 use crate::runtime::{
-    Batch, CraftPlan, Delivery, ExportMode, ExportRoute, Found, GiveAmount, Held, InjectSlot,
-    InsertCharge, Kind, LEVEL_ADMINS, LockPress, PATTERN_CELLS, RequestCharge, SCANNER_AUTO_SLOT,
-    SCANNER_IN_SLOT, SCANNER_MAX_ENERGY, SCANNER_OUT_SLOT, SCANNER_RECEIVE_PER_TICK,
-    SCANNER_RF_PER_INSERT, SCANNER_SLOTS, SLOT_LIMIT, STORAGE_SCANNER, Slot, SortingMode, Storage,
-    card_accepts, carried_slot_in, clamp_radius, contents_line, contents_refused_line,
-    contents_row, craft_failed_line, craft_plan, craft_sets, crafted_line, empty_pattern_line,
-    export_line, export_route, gave_line, give_amount, give_nothing_line, give_price, inject_plan,
+    Batch, CraftPlan, Delivery, ExportMode, ExportRoute, Found, GiveAmount, Held, INSPECT_RANGE,
+    InjectSlot, InsertCharge, Kind, LEVEL_ADMINS, LockPress, PATTERN_CELLS, RequestCharge,
+    SAVED_RECIPES, SCANNER_AUTO_SLOT, SCANNER_IN_SLOT, SCANNER_MAX_ENERGY, SCANNER_OUT_SLOT,
+    SCANNER_RECEIVE_PER_TICK, SCANNER_RF_PER_INSERT, SCANNER_SLOTS, SLOT_LIMIT, STORAGE_SCANNER,
+    SavedRecipe, Slot, SortingMode, Storage, TARGET_RANGE, card_accepts, carried_slot_in,
+    clamp_radius, contents_line, contents_refused_line, contents_row, craft_failed_line,
+    craft_plan, craft_sets, crafted_line, delivery_counts, empty_pattern_line, export_line,
+    export_route, gave_line, give_amount, give_nothing_line, give_price, inject_plan,
     injectable_at, insert_amount, insert_charge, insert_line, insert_nothing_line,
     insert_partial_line, insert_price, is_modular_storage, is_routable, is_storage_scanner,
-    lock_press, matches_search, merge_counts, missing_line, module_id, module_tier, no_power_line,
-    no_recipe_line, no_routable_line, out_slot_room, pattern_line, pattern_locked_line,
-    pattern_needs, request_amount, request_charge, request_line, request_no_power_line,
-    request_nothing_line, request_out_slot_line, request_price, restored_count, routable_line,
-    routing_target, scan_line, scan_positions, scanner_open, scanner_radius, search_name,
-    search_namespace, selection_line, slot_accepts, sort_found, spend_power, star, target_open,
+    loaded_recipe_line, lock_press, matches_search, may_inspect, merge_counts, missing_line,
+    module_id, module_tier, no_power_line, no_recipe_line, no_routable_line, no_saved_recipe_line,
+    out_slot_room, pattern_line, pattern_locked_line, pattern_needs, request_amount,
+    request_charge, request_line, request_no_power_line, request_nothing_line,
+    request_out_slot_line, request_price, restored_count, routable_line, routing_target,
+    saved_recipes_line, scan_line, scan_positions, scanner_open, scanner_radius, search_name,
+    search_namespace, select_recipe, selection_line, slot_accepts, sort_found, spend_power, star,
+    store_recipe, stored_recipe_line, tablet_linked_pos, tablet_rows, target_open,
 };
 
 /// The block this slice implements, exactly as the content declares it.
@@ -120,6 +125,16 @@ const READOUT: &str = "Modular Storage: ";
 /// (`data/rftoolsstorage/horizon/menu/modular_storage.json`), named by the
 /// block's container so that using the block opens it — upstream's GUI.
 const MENU: &str = "rftoolsstorage:modular_storage";
+/// The jar's handheld scanner tablet (`StorageScannerTabletItem`): a remote screen
+/// for the storage scanner. The item, its model and the menu type it opens are
+/// carried content; only its behaviour is this port's.
+const TABLET: &str = "rftoolsstorage:tablet_scanner";
+/// The nine slots the tablet shows: the jar's `StorageControlScreenModule` has a
+/// nine-item monitor; here the scan reply's rows fill them.
+const TABLET_SLOTS: usize = 9;
+/// The vanilla component an item's linked block position rides in, as the jar's
+/// tablet data does. The array is `rftoolsstorage.scanner = [x, y, z]`.
+const KEY_CUSTOM_DATA: &str = "minecraft:custom_data";
 /// The menu's one data slot: 1 while the storage is locked. It is not saved, so
 /// it is filled when the menu opens and on every padlock press.
 const DATA_LOCK: usize = 0;
@@ -218,6 +233,11 @@ pub(crate) fn register(registrar: &mut dyn Registrar, _cx: &RegistrationContext)
     };
     registrar.block_container(&block, container);
     register_scanner(registrar);
+    // The handheld tablet: its use runs the scanner's own readout and opens the
+    // blockless menu that shows it. No block entity, container or menu part is
+    // needed — the menu type is carried content.
+    let tablet = registrar.item_key(TABLET);
+    registrar.item_part(tablet, TabletItem);
 }
 
 /// The scanner's declarations: its block-entity type and Part, its FE buffer
@@ -423,7 +443,7 @@ impl ItemPart for StorageItem {
 /// it leaves the question to claim mods — and the pin has no claim query, so the
 /// placer is the only recorded authority a machine can carry. A scanner placed by
 /// anything but a player (`setblock`, a piston, a dispenser) keeps no owner and
-/// stays under the reach rule.
+/// is **ownerless**: only an operator may drive it (`runtime::scanner_open`).
 pub(crate) struct ScannerItem;
 
 #[mod_api::horizon_part]
@@ -446,6 +466,151 @@ impl ItemPart for ScannerItem {
         data.insert(KEY_OWNER.into(), owner_tag(uuid));
         let _ = entity.merge_data(host, data);
     }
+}
+
+/// The jar's `StorageScannerTabletItem`: a right click is the remote scanner's
+/// screen. The pin has no item-scoped screen hook, but it has a stamped item use
+/// (`ItemPart::use_item`) and a blockless mod menu (`PlayerRef::open_mod_menu`), so
+/// the tablet calls the very same scan helper a `/rftoolsstorage scan` calls and
+/// shows the reply in a menu it opens from the item.
+pub(crate) struct TabletItem;
+
+#[mod_api::horizon_part]
+impl ItemPart for TabletItem {
+    fn use_item(
+        &self,
+        host: HostSide<'_>,
+        event: &mut UseItemEvent<'_>,
+    ) -> Option<InteractionResult> {
+        tablet_use(host, event)
+    }
+}
+
+/// The tablet's right click, on the authoritative side only. The client's copy of
+/// the event carries the held stack too (the client-held-stack read the item-keyed
+/// menu route needs), but only the server may spend FE or open a menu.
+/// A message from an item's use goes to the player directly: the command
+/// feedback channel has no source outside a command hook.
+fn tablet_tell(host: &mut dyn ServerHost, player: PlayerRef, line: &str) {
+    let _ = player.tell(host, Text::literal(line));
+}
+
+fn tablet_use(host: HostSide<'_>, event: &mut UseItemEvent<'_>) -> Option<InteractionResult> {
+    let HostSide::Server(host) = host else {
+        return None;
+    };
+    // One gesture per click: the off hand follows the main hand in the same use.
+    if event.hand != Hand::Main {
+        return None;
+    }
+    let player = host.player(event.player)?;
+    let level = host.level(host.dimension())?;
+    let permission =
+        PermissionLevel::from_level(i32::from(player.permission_level(&*host).unwrap_or(0)));
+    let source = CommandSource::Player { player, permission };
+    // A linked position in the tablet wins; a tablet with none reaches the
+    // nearest scanner the caller may drive, exactly as the reach rule does for
+    // `/rftoolsstorage scan <pos>`.
+    let linked = tablet_link(event.stack);
+    let at = linked.or_else(|| nearest_scanner(host, player, &source, level));
+    let Some(at) = at else {
+        tablet_tell(host, player, "no scanner network in range");
+        return Some(InteractionResult::Fail);
+    };
+    if !may_touch(host, &source, level, at) {
+        feedback(
+            host,
+            &format!(
+                "You must be an operator or within {:.0} blocks of the storage.",
+                INSPECT_RANGE
+            ),
+        );
+        return Some(InteractionResult::Fail);
+    }
+    // The same call the command makes: one `rfPerRequest`, the same saved radius,
+    // sort and search, the same refusal at an empty buffer and the same reply.
+    let reply = scan_readout(host, &source, at, "");
+    if reply.contains("not a storage scanner") || reply.contains("no power") {
+        tablet_tell(host, player, &reply);
+        return Some(InteractionResult::Fail);
+    }
+    let mut slots: Vec<Option<ItemStack>> = vec![None; TABLET_SLOTS];
+    for (slot, (id, count)) in tablet_rows(&reply, TABLET_SLOTS).into_iter().enumerate() {
+        let Some(key) = Identifier::parse(&id)
+            .ok()
+            .and_then(|id| host.item_key(&id))
+        else {
+            continue;
+        };
+        slots[slot] = ItemStack::new(key, count);
+    }
+    // The pin's blockless mod-menu path (`PlayerRef::open_mod_menu`) opens a
+    // server window but binds no client screen: `native_screen` is asked for a
+    // block, and a tablet has none, so the client closes it again. The stamped
+    // item-keyed surface that does show a screen here is `open_menu`: a typed
+    // title and typed item rows, in one call, with no block to bind.
+    let opened = host.open_menu(
+        event.player,
+        2,
+        Text::literal(reply.clone()),
+        slots,
+        MenuReplace::CloseFirst,
+    );
+    if !matches!(opened, Ok(Some(_))) {
+        tablet_tell(host, player, "the tablet could not open its screen");
+        return Some(InteractionResult::Fail);
+    }
+    Some(InteractionResult::Success)
+}
+
+/// The scanner position linked into the tablet's own `minecraft:custom_data`
+/// component (`rftoolsstorage.scanner = [x, y, z]`), when the stack carries one.
+fn tablet_link(stack: &ItemStack) -> Option<[i32; 3]> {
+    let components = stack.components()?;
+    let custom = field(Some(components.as_nbt()), KEY_CUSTOM_DATA)?;
+    let Tag::Compound(custom) = custom else {
+        return None;
+    };
+    let rfs = field(Some(custom), "rftoolsstorage")?;
+    let Tag::Compound(rfs) = rfs else {
+        return None;
+    };
+    let Tag::IntArray(xyz) = field(Some(rfs), "scanner")? else {
+        return None;
+    };
+    tablet_linked_pos(xyz)
+}
+
+/// The nearest scanner within the reach rule that the caller may drive. The
+/// tablet is a remote *screen*, not a remote arm: it cannot reach past the same
+/// eight blocks a direct `/rftoolsstorage scan` may use.
+fn nearest_scanner(
+    host: &mut dyn ServerHost,
+    player: PlayerRef,
+    source: &CommandSource,
+    level: LevelRef,
+) -> Option<[i32; 3]> {
+    let at = player.entity().position(host)?;
+    let feet = [at[0] as i32, at[1] as i32, at[2] as i32];
+    let radius = INSPECT_RANGE as i32;
+    let mut best: Option<(f64, [i32; 3])> = None;
+    for x in (feet[0] - radius)..=(feet[0] + radius) {
+        for y in (feet[1] - radius)..=(feet[1] + radius) {
+            for z in (feet[2] - radius)..=(feet[2] + radius) {
+                let cell = [x, y, z];
+                if !is_scanner(&*host, cell) || !may_touch(&mut *host, source, level, cell) {
+                    continue;
+                }
+                let distance = (0..3)
+                    .map(|axis| (f64::from(cell[axis]) + 0.5 - at[axis]).powi(2))
+                    .sum::<f64>();
+                if best.is_none_or(|(nearest, _)| distance < nearest) {
+                    best = Some((distance, cell));
+                }
+            }
+        }
+    }
+    best.map(|(_, cell)| cell)
 }
 
 /// The menu's layout: slot `index` of the grid at its column and row, then the
@@ -1194,9 +1359,11 @@ fn mutate<R>(
 }
 
 /// Whether this command source may read or lock the block at `pos`: an operator
-/// (permission ≥ 2), the player who placed a **scanner** — or, for a scanner nobody
-/// owns and for every modular storage, a player in the same level within
-/// [`INSPECT_RANGE`](crate::runtime::INSPECT_RANGE) of the block.
+/// (permission ≥ 2), the player who placed a **scanner** — or, for every modular
+/// storage, a player in the same level within
+/// [`INSPECT_RANGE`](crate::runtime::INSPECT_RANGE) of the block. An **ownerless**
+/// scanner (placed by `setblock`/a piston, or before owners were recorded) opens
+/// for operators only.
 ///
 /// The scanner half is the finding's first check (`runtime::scanner_open`): its
 /// box reaches 20 blocks, further than its driver can walk, so "near the machine"
@@ -1208,7 +1375,8 @@ fn may_touch(
     pos: [i32; 3],
 ) -> bool {
     let op = source.permission().level() >= LEVEL_ADMINS;
-    let owner = if is_storage_scanner(&block_id_at(&*host, pos)) {
+    let scanner = is_storage_scanner(&block_id_at(&*host, pos));
+    let owner = if scanner {
         scanner_entity(&*host, pos).and_then(|entity| saved_owner(entity.data(&*host).as_ref()))
     } else {
         None
@@ -1216,30 +1384,41 @@ fn may_touch(
     match source {
         CommandSource::Player { player, .. } => {
             let same_level = player.level(&*host) == Some(level);
-            let distance = player
-                .entity()
-                .position(&*host)
-                .map(|at| {
-                    let block = [
-                        f64::from(pos[0]) + 0.5,
-                        f64::from(pos[1]) + 0.5,
-                        f64::from(pos[2]) + 0.5,
-                    ];
-                    (0..3)
-                        .map(|axis| (at[axis] - block[axis]).powi(2))
-                        .sum::<f64>()
-                        .sqrt()
-                })
-                .unwrap_or(f64::MAX);
-            let caller = player.entity().uuid(host);
-            scanner_open(op, owner, caller, same_level, distance)
+            let distance = player_distance(&*host, *player, pos);
+            if scanner {
+                let caller = player.entity().uuid(host);
+                scanner_open(op, owner, caller, same_level, distance)
+            } else {
+                may_inspect(op, same_level, distance)
+            }
         }
         _ => op,
     }
 }
 
+/// The distance from `player`'s feet to the centre of cell `at`, or
+/// `f64::MAX` when the player has no position to read.
+fn player_distance(host: &dyn Host, player: PlayerRef, at: [i32; 3]) -> f64 {
+    player
+        .entity()
+        .position(host)
+        .map(|feet| {
+            let cell = [
+                f64::from(at[0]) + 0.5,
+                f64::from(at[1]) + 0.5,
+                f64::from(at[2]) + 0.5,
+            ];
+            (0..3)
+                .map(|axis| (feet[axis] - cell[axis]).powi(2))
+                .sum::<f64>()
+                .sqrt()
+        })
+        .unwrap_or(f64::MAX)
+}
+
 /// The saved UUID of the player who placed a scanner: two longs, `[hi, lo]`. A
-/// malformed or absent pair is no owner — the block keeps the reach rule.
+/// malformed or absent pair is no owner — the scanner is ownerless and only an
+/// operator may drive it (`runtime::scanner_open`).
 fn saved_owner(data: Option<&Compound>) -> Option<u128> {
     let Some(Tag::LongArray(parts)) = field(data, KEY_OWNER) else {
         return None;
@@ -1270,9 +1449,13 @@ enum Driver<'a> {
 /// Whether this driver may read, pull out of or push into the container at `at`:
 /// the finding's second check (`runtime::target_open`). A container carrying the
 /// vanilla `Lock` is closed to the scanner — it opens only for a matching item in
-/// hand, and a machine presents none — and a player must pass the engine's own
-/// `Player.mayUseItemAt` at the cell. The tick has no player, so only a lock
-/// refuses it.
+/// hand, and a machine presents none — a player must pass the engine's own
+/// `Player.mayUseItemAt` at the cell, **and** must be authorized for that target:
+/// an operator, or standing within [`TARGET_RANGE`] of the cell. The range half
+/// is not redundant with `mayUseItemAt`: at pin `11cd443` that check is
+/// `mayBuild || can_place_on` with no distance test, so a builder standing
+/// anywhere in the level passed it for every cell in the box. The tick has no
+/// player, so only a lock refuses it.
 fn may_use_target(
     host: &mut dyn ServerHost,
     driver: Driver<'_>,
@@ -1283,11 +1466,18 @@ fn may_use_target(
         .block_entity(level, at)
         .and_then(|entity| entity.lock(&*host))
         .is_some();
-    let may_act = match driver {
-        Driver::Automation => true,
-        Driver::Caller(source) => may_act_at(&*host, source, at),
+    let (may_act, authorized) = match driver {
+        Driver::Automation => (true, true),
+        Driver::Caller(source) => {
+            let op = source.permission().level() >= LEVEL_ADMINS;
+            let authorized = op
+                || matches!(source, CommandSource::Player { player, .. }
+                    if player.level(&*host) == Some(level)
+                        && player_distance(&*host, *player, at) <= TARGET_RANGE);
+            (may_act_at(&*host, source, at), authorized)
+        }
     };
-    target_open(may_act, locked)
+    target_open(may_act, locked, authorized)
 }
 
 /// The caller's action permission at a cell: `Player.mayUseItemAt` with the stack
@@ -2076,17 +2266,21 @@ fn deliver_request(
             return Ok(0);
         }
         // A stack the game cannot build rolls the walk back rather than dropping
-        // what the inventories gave up.
-        let stack = resource
-            .to_stack(out_count.saturating_add(pulled))
-            .ok_or(())?;
+        // what the inventories gave up. The player is given exactly what was
+        // pulled (`delivery_counts`); only the out-slot fallback carries the
+        // slot's own stack on top of it.
+        let (to_player, to_out) = delivery_counts(pulled, out_count);
         let given = match source {
-            CommandSource::Player { player, .. } => player.give_stack(host, stack.clone()).is_ok(),
+            CommandSource::Player { player, .. } => {
+                let stack = resource.to_stack(to_player).ok_or(())?;
+                player.give_stack(host, stack).is_ok()
+            }
             _ => false,
         };
         if given {
             return Ok(pulled);
         }
+        let stack = resource.to_stack(to_out).ok_or(())?;
         entity
             .set_item_slot(host, tx, out_slot, Some(stack))
             .map_err(|_| ())?;
@@ -2112,13 +2306,17 @@ fn scan_targets(
     routable: &[[i32; 3]],
     driver: Driver<'_>,
 ) -> Vec<[i32; 3]> {
+    // The saved stars as a set, built once per walk: the box holds up to
+    // 68,921 cells, and a linear search of the star list per cell was the
+    // routing-cost finding (a blocked scanner re-walked the box every tick).
+    let starred: HashSet<[i32; 3]> = routable.iter().copied().collect();
     let mut targets = Vec::new();
     for at in scan_positions(own, radius) {
         if !routing_target(
             own,
             at,
             scanner_stands(&*host, level, at),
-            is_routable(routable, at),
+            starred.contains(&at),
         ) {
             continue;
         }
@@ -2529,10 +2727,22 @@ fn routable_readout(
     let data = entity.data(&*host);
     let radius = saved_radius(data.as_ref());
     let [tx, ty, tz] = target;
+    let routable = saved_routable(data.as_ref());
+    // Removing a star never needs the target: a star whose inventory was
+    // locked, removed or left the box must still be removable, or the saved
+    // list keeps routing at a cell nobody can un-star (the routing-cost
+    // finding). The scanner half of the authorization (`may_touch` at the
+    // dispatcher) already ran; the target check belongs to putting a star on.
+    if !on && is_routable(&routable, target) {
+        let next = star(&routable, target, false);
+        let mut written = Compound::new();
+        written.insert(KEY_ROUTABLE.into(), routable_tag(&next));
+        let _ = entity.merge_data(host, written);
+        return format!("{block}: {}", routable_line(target, false));
+    }
     if target == pos || !scan_positions(pos, radius).contains(&target) {
         return format!("{block}: {tx} {ty} {tz} is not an inventory in the scan box");
     }
-    let routable = saved_routable(data.as_ref());
     let Some(level) = host.level(host.dimension()) else {
         return format!("{block}: {tx} {ty} {tz} is not an inventory in the scan box");
     };
@@ -2620,6 +2830,11 @@ fn select_readout(
 /// engine makes of the cells, computed on every read, as `GuiCraftingGrid
 /// .testRecipe` computes it on the client.
 const KEY_PATTERN: &str = "grid";
+
+/// The six saved recipes: upstream's `CraftingGrid` writes a `recipes` list of
+/// six `RFCraftingRecipe` compounds beside the `grid` list (`writeToNBT`). A
+/// never-stored slot is a blank compound, which `readFromNBT` leaves empty.
+const KEY_SAVED_RECIPES: &str = "recipes";
 
 /// The pattern as the block holds it: cell 1 first, `None` an empty cell. An item
 /// this game does not know reads as empty (`ItemStack.fromNbt`'s own answer).
@@ -2742,6 +2957,224 @@ fn pattern_edit(
     patch.insert(KEY_PATTERN.into(), pattern_tag(&*host, &cells));
     let _ = entity.merge_data(host, patch);
     format!("{block}: {}", pattern_line_of(&*host, &cells))
+}
+
+// --- the six saved recipes (slice 17) --------------------------------------
+
+/// The six saved recipes as the pure rules see them: each slot's nine cells and
+/// result kind, plus the two bytes upstream saves for its tablet automation.
+/// A blank compound — a slot never stored — stays `None`, so `load` refuses it
+/// rather than quietly clearing the live pattern.
+fn saved_recipes(host: &dyn Host, data: Option<&Compound>) -> Vec<Option<SavedRecipe>> {
+    let mut slots = vec![None; SAVED_RECIPES];
+    let Some(Tag::List(entries)) = field(data, KEY_SAVED_RECIPES) else {
+        return slots;
+    };
+    for (at, entry) in entries.iter().take(SAVED_RECIPES).enumerate() {
+        let Tag::Compound(recipe) = entry else {
+            continue;
+        };
+        let Some(Tag::List(items)) = field(Some(recipe), "Items") else {
+            continue;
+        };
+        let cells: Vec<Option<Kind>> = items
+            .iter()
+            .take(PATTERN_CELLS)
+            .map(|entry| match entry {
+                Tag::Compound(stack) => {
+                    ItemStack::from_nbt(host, stack).map(|stack| kind_of(host, &stack))
+                }
+                _ => None,
+            })
+            .collect();
+        let result = field(Some(recipe), "Result")
+            .and_then(|tag| match tag {
+                Tag::Compound(stack) => ItemStack::from_nbt(host, stack),
+                _ => None,
+            })
+            .map(|stack| (kind_of(host, &stack), stack.count()));
+        slots[at] = Some(SavedRecipe {
+            cells,
+            result,
+            keep_one: matches!(field(Some(recipe), "Keep"), Some(Tag::Byte(1))),
+            craft_mode: match field(Some(recipe), "Int") {
+                Some(Tag::Byte(mode)) => *mode as u8,
+                _ => 0,
+            },
+        });
+    }
+    slots
+}
+
+/// A saved recipe's nine cells as the game's own stacks. A [`Kind`] records an
+/// identity, not a stack's components, so `load` writes these back into the
+/// pattern instead of rebuilding them from the read-only rules.
+fn saved_cells(
+    host: &dyn Host,
+    data: Option<&Compound>,
+    at: usize,
+) -> Option<Vec<Option<ItemStack>>> {
+    let Tag::List(entries) = field(data, KEY_SAVED_RECIPES)? else {
+        return None;
+    };
+    let Tag::Compound(recipe) = entries.get(at)? else {
+        return None;
+    };
+    let Tag::List(items) = field(Some(recipe), "Items")? else {
+        return None;
+    };
+    Some(
+        items
+            .iter()
+            .take(PATTERN_CELLS)
+            .map(|entry| match entry {
+                Tag::Compound(stack) => ItemStack::from_nbt(host, stack),
+                _ => None,
+            })
+            .collect(),
+    )
+}
+
+/// The six-entry saved list, keeping the compounds of untouched slots and
+/// replacing exactly the one that was stored — upstream's `recipes` list is
+/// dense (`new RFCraftingRecipe[6]`), with a blank compound for an empty slot.
+fn saved_recipes_tag(data: Option<&Compound>, at: usize, recipe: Compound) -> Tag {
+    let existing = match field(data, KEY_SAVED_RECIPES) {
+        Some(Tag::List(entries)) => entries.clone(),
+        _ => Vec::new(),
+    };
+    let entries: Vec<Tag> = (0..SAVED_RECIPES)
+        .map(|index| {
+            if index == at {
+                Tag::Compound(recipe.clone())
+            } else {
+                existing
+                    .get(index)
+                    .cloned()
+                    .unwrap_or(Tag::Compound(Compound::new()))
+            }
+        })
+        .collect();
+    Tag::List(entries)
+}
+
+/// The engine's derived result as a stack, for the saved recipe's `Result` key
+/// (upstream's ghost output writes what `testRecipe` computed from the cells).
+fn pattern_result_stack(host: &dyn Host, cells: &[Option<ItemStack>]) -> Option<ItemStack> {
+    let level = host.level(host.dimension())?;
+    match_pattern(host, level, cells).map(|matched| matched.output)
+}
+
+/// `/rftoolsstorage recipes <pos>`: the GUI side panel's six result lines.
+fn recipes_readout(host: &mut dyn ServerHost, pos: [i32; 3]) -> String {
+    let block = block_id_at(&*host, pos);
+    if !is_modular_storage(&block) {
+        return format!("{block}: not a modular storage");
+    }
+    let Some(entity) = entity_at(&*host, pos) else {
+        return format!("{block}: not a modular storage");
+    };
+    let data = entity.data(&*host);
+    format!(
+        "{block}: {}",
+        saved_recipes_line(&saved_recipes(&*host, data.as_ref()))
+    )
+}
+
+/// `/rftoolsstorage save <pos> <slot 1..6>`: `CraftingGrid.storeRecipe`. The
+/// nine live ghost cells and their derived output are written over that slot;
+/// as with every ghost-cell edit, an unlocked storage refuses.
+fn save_recipe_readout(host: &mut dyn ServerHost, pos: [i32; 3], user_slot: usize) -> String {
+    let block = block_id_at(&*host, pos);
+    if !is_modular_storage(&block) {
+        return format!("{block}: not a modular storage");
+    }
+    let Some(entity) = entity_at(&*host, pos) else {
+        return format!("{block}: not a modular storage");
+    };
+    adopt_legacy_module(host, entity);
+    let data = entity.data(&*host);
+    let module = module_at(&*host, entity);
+    if !read_storage(&*host, data.as_ref(), &[], module.as_ref()).locked {
+        return format!("{block}: {}", pattern_locked_line());
+    }
+    let cells = saved_pattern(&*host, data.as_ref());
+    if cells.iter().all(Option::is_none) {
+        return format!("{block}: {}", empty_pattern_line());
+    }
+    let at = user_slot - 1;
+    let mut slots = saved_recipes(&*host, data.as_ref());
+    let result_stack = pattern_result_stack(&*host, &cells);
+    let kinds: Vec<Option<Kind>> = cells
+        .iter()
+        .map(|cell| cell.as_ref().map(|stack| kind_of(&*host, stack)))
+        .collect();
+    let result = result_stack
+        .as_ref()
+        .map(|stack| (kind_of(&*host, stack), stack.count()));
+    let answer = stored_recipe_line(
+        user_slot,
+        &kinds,
+        result.as_ref().map(|(kind, count)| (kind, *count)),
+    );
+    if !store_recipe(&mut slots, at, &kinds, result) {
+        return format!("{block}: the recipe list has slots 1 to {SAVED_RECIPES}");
+    }
+    let mut recipe = Compound::new();
+    recipe.insert("Items".into(), pattern_tag(&*host, &cells));
+    recipe.insert(
+        "Result".into(),
+        match result_stack.as_ref().and_then(|stack| stack.to_nbt(&*host)) {
+            Some(entry) => Tag::Compound(entry),
+            None => Tag::Compound(Compound::new()),
+        },
+    );
+    recipe.insert("Keep".into(), Tag::Byte(0));
+    recipe.insert("Int".into(), Tag::Byte(0));
+    let mut patch = Compound::new();
+    patch.insert(
+        KEY_SAVED_RECIPES.into(),
+        saved_recipes_tag(data.as_ref(), at, recipe),
+    );
+    let _ = entity.merge_data(host, patch);
+    format!("{block}: {answer}")
+}
+
+/// `/rftoolsstorage load <pos> <slot 1..6>`: `CraftingGrid.selectRecipe`. The
+/// saved nine cells and result are copied back into the live pattern; a slot
+/// that holds no recipe is refused and leaves the pattern as it was.
+fn load_recipe_readout(host: &mut dyn ServerHost, pos: [i32; 3], user_slot: usize) -> String {
+    let block = block_id_at(&*host, pos);
+    if !is_modular_storage(&block) {
+        return format!("{block}: not a modular storage");
+    }
+    let Some(entity) = entity_at(&*host, pos) else {
+        return format!("{block}: not a modular storage");
+    };
+    adopt_legacy_module(host, entity);
+    let data = entity.data(&*host);
+    let module = module_at(&*host, entity);
+    if !read_storage(&*host, data.as_ref(), &[], module.as_ref()).locked {
+        return format!("{block}: {}", pattern_locked_line());
+    }
+    let at = user_slot - 1;
+    let rules = saved_recipes(&*host, data.as_ref());
+    let Some(cells) = select_recipe(&rules, at) else {
+        return format!("{block}: {}", no_saved_recipe_line(user_slot));
+    };
+    let Some(stored) = saved_cells(&*host, data.as_ref(), at) else {
+        return format!("{block}: {}", no_saved_recipe_line(user_slot));
+    };
+    let result = pattern_result(&*host, &stored);
+    let answer = loaded_recipe_line(
+        user_slot,
+        &cells,
+        result.as_ref().map(|(kind, count)| (kind, *count)),
+    );
+    let mut patch = Compound::new();
+    patch.insert(KEY_PATTERN.into(), pattern_tag(&*host, &stored));
+    let _ = entity.merge_data(host, patch);
+    format!("{block}: {answer}")
 }
 
 /// The player's inventory as a craft's **first** source: upstream's
@@ -3111,6 +3544,15 @@ pub(crate) fn on_register_commands(event: &mut RegisterCommandsEvent<'_>) {
     event.commands.push(Command::new(
         "rftoolsstorage craft <pos:block_pos> <amount:word>",
     ));
+    event
+        .commands
+        .push(Command::new("rftoolsstorage recipes <pos:block_pos>"));
+    event.commands.push(Command::new(
+        "rftoolsstorage save <pos:block_pos> <slot:integer>",
+    ));
+    event.commands.push(Command::new(
+        "rftoolsstorage load <pos:block_pos> <slot:integer>",
+    ));
 }
 
 /// The `/rftoolsstorage` commands' bodies (`run_mod_command`).
@@ -3130,7 +3572,7 @@ pub(crate) fn on_run_mod_command(
     let Some(CommandArgumentValue::BlockPos(pos)) = event.command.argument("pos") else {
         feedback(
             host,
-            "usage: /rftoolsstorage info|lock|scan|contents|radius|sort|routable|export|select|request|give|insert|grid|craft <x> <y> <z> …",
+            "usage: /rftoolsstorage info|lock|scan|contents|radius|sort|routable|export|select|request|give|insert|grid|craft|recipes|save|load <x> <y> <z> …",
         );
         return Flow::Cancel;
     };
@@ -3348,6 +3790,34 @@ pub(crate) fn on_run_mod_command(
             };
             craft_readout(host, event.source, pos, batch)
         }
+        "recipes" => recipes_readout(host, pos),
+        "save" | "load" => {
+            // The GUI's side-panel list is one-based (`recipeList` rows 1..6);
+            // a double-click with no selection (-1) does nothing upstream.
+            let Some(CommandArgumentValue::Integer(user_slot)) = event.command.argument("slot")
+            else {
+                feedback(
+                    host,
+                    &format!("usage: /rftoolsstorage {sub} <x> <y> <z> <slot 1..{SAVED_RECIPES}>"),
+                );
+                return Flow::Cancel;
+            };
+            let Some(user_slot) = usize::try_from(*user_slot)
+                .ok()
+                .filter(|slot| *slot >= 1 && *slot <= SAVED_RECIPES)
+            else {
+                feedback(
+                    host,
+                    &format!("the recipe list has slots 1 to {SAVED_RECIPES}"),
+                );
+                return Flow::Cancel;
+            };
+            if sub == "save" {
+                save_recipe_readout(host, pos, user_slot)
+            } else {
+                load_recipe_readout(host, pos, user_slot)
+            }
+        }
         "radius" => {
             let Some(CommandArgumentValue::Integer(wanted)) = event.command.argument("radius")
             else {
@@ -3532,8 +4002,8 @@ mod tests {
     #[test]
     fn the_scanners_owner_round_trips_as_two_longs() {
         // The placer's UUID is saved as `[hi, lo]` so the block keeps it across a
-        // relaunch; a malformed or partial pair is no owner at all (the reach rule
-        // then applies), never a wrong one.
+        // relaunch; a malformed or partial pair is no owner at all (the scanner is
+        // then ownerless — operators only), never a wrong one.
         let uuid: u128 = 0x0123_4567_89ab_cdef_1122_3344_5566_7788;
         let saved = Compound::from_iter([(KEY_OWNER.into(), owner_tag(uuid))]);
         assert_eq!(

@@ -133,8 +133,36 @@
 #      is the block's saved `grid` key, so it survives a relaunch and crafts again;
 #      `grid <pos> clear` empties it; a barrel answers `not a modular storage`.
 #
-# The newly-ported phase's inverted run is **CRAFT_SELFTEST=1**: it asserts the craft
-# did NOT make the sticks (the run MUST end `FAIL:` + `EXIT:1`).
+#  23. **the six saved recipes (slice 17)**: the GUI side panel's `storeRecipe`/
+#      `selectRecipe` list, carried as the block's `recipes` key and
+#      `/rftoolsstorage recipes|save|load`. A fresh block lists six empty slots and
+#      a load of one refuses; the recipe list's ghost cells obey the same locked-only
+#      rule; `save 1` stores the stick pattern (nine cells and its derived output),
+#      the NBT carries `Items`/`Result`/`Keep`/`Int`, and the readout names slot 1;
+#      clearing the grid and `load 1` restores exactly the saved cells; `craft 1`
+#      then makes **4 sticks** and takes **two planks** from the storage (the output
+#      id/count and the consumed inputs, parsed from the reply and the block data);
+#      the list survives a relaunch; a second `save 1` overwrites the slot (a
+#      cobblestone pattern reads back as `no recipe`); an empty pattern, slots 0 and
+#      7 and a barrel all refuse. The inverted `SAVEDRECIPE_SELFTEST=1` asserts the
+#      loaded recipe made NO sticks (it MUST end `FAIL:` + `EXIT:1`).
+#
+#  24. **the ownerless/target authorization fix (slice 19, PR #1670)**: a star
+#      placed before its chest was locked can still be **removed** while the
+#      chest is locked (`routable … off` answers and the saved list drops the
+#      cell), while putting a star on the locked cell stays refused; and a
+#      request whose out slot already holds the **same kind** hands the player
+#      exactly the pulled count (10, chest 128 -> 118, out slot keeps its 5,
+#      one tenth-price) — never the slot's own stack on top. The ownerless
+#      scanner denial and the out-of-reach target denial are unit-proved
+#      (`scanner_open` / `target_open`): the harness's only player is the
+#      single-player host operator, so no in-game caller can be a non-operator.
+#      The inverted `OWNERLESS_SELFTEST=1` asserts the locked star could NOT
+#      be removed (it MUST end `FAIL:` + `EXIT:1`).
+#
+# The newly-ported phase's inverted run is **SAVEDRECIPE_SELFTEST=1**: it asserts the
+# loaded recipe did NOT make the sticks (the run MUST end `FAIL:` + `EXIT:1`).
+# CRAFT_SELFTEST=1 does the same for the earlier slicing-grid phase.
 #
 # SELFTEST=1 keeps the scenario and asserts that the tick did NOT push the stone
 # into the chest, so the run MUST fail with a `FAIL:` verdict (the assertion the
@@ -147,8 +175,10 @@
 # ROUTABLE_SELFTEST=1 for the star list (the un-starred chest must NOT have
 # received the stack), EXPORT_SELFTEST=1 for the export choice (the selected
 # chest must NOT have received the stack), CONTENTS_SELFTEST=1 for the row
-# view (B's row must NOT have listed 128 stone), and ACCESS_SELFTEST=1 for the
-# access rule (the locked chest MUST have taken the stack: the run MUST fail).
+# view (B's row must NOT have listed 128 stone), ACCESS_SELFTEST=1 for the
+# access rule (the locked chest MUST have taken the stack: the run MUST fail),
+# and OWNERLESS_SELFTEST=1 for slice 19 (the locked cell's star MUST have been
+# un-removable: the run MUST fail).
 # COUNTERFACTUAL=1 puts a vanilla barrel where the scanner would be and proves the
 # same commands answer `not a storage scanner` on it. CONTROL_GAME runs the same
 # rig on the Nightly without the package and fails there (`EXIT:1`): the block and
@@ -164,7 +194,7 @@ set -euo pipefail
 
 CLONE=/home/adlf/Desktop/all_the_mods_10_rust_rewrite
 PORT=$CLONE/ports/rftoolsstorage
-SHARED=$CLONE/ports/_shared/bin/horizon-1d63e0a5
+SHARED=$CLONE/ports/_shared/bin/horizon-11cd443
 # The shared `horizon-ctl` speaks the same control protocol at this pin; a
 # launcher-built one beside GAME is what `launcher-game.sh env` exports.
 CTL=${CTL:-$SHARED/horizon-ctl}
@@ -183,10 +213,14 @@ ROUTABLE_SELFTEST=${ROUTABLE_SELFTEST:-0}
 EXPORT_SELFTEST=${EXPORT_SELFTEST:-0}
 CONTENTS_SELFTEST=${CONTENTS_SELFTEST:-0}
 CRAFT_SELFTEST=${CRAFT_SELFTEST:-0}
+SAVEDRECIPE_SELFTEST=${SAVEDRECIPE_SELFTEST:-0}
 ACCESS_SELFTEST=${ACCESS_SELFTEST:-0}
+OWNERLESS_SELFTEST=${OWNERLESS_SELFTEST:-0}
+TABLET_SELFTEST=${TABLET_SELFTEST:-0}
 
 SCANNER=rftoolsstorage:storage_scanner
 STORAGE=rftoolsstorage:modular_storage
+TABLET=rftoolsstorage:tablet_scanner
 MAX_FE=50000
 PRICE=100
 
@@ -355,6 +389,24 @@ craft_cmd() { # x y z 1|4|8|stack
     local line
     line=$(reply craft "$1" "$2" "$3" "$4")
     [ -n "$line" ] || fail "craft $4 answered nothing: $(ctl messages 6 | jq -c '.chat')"
+    echo "$line"
+}
+recipes_cmd() { # x y z — the six saved recipe slots
+    local line
+    line=$(reply recipes "$1" "$2" "$3")
+    [ -n "$line" ] || fail "the recipes readout at $1,$2,$3 answered nothing: $(ctl messages 6 | jq -c '.chat')"
+    echo "$line"
+}
+save_cmd() { # x y z slot
+    local line
+    line=$(reply save "$1" "$2" "$3" "$4")
+    [ -n "$line" ] || fail "save $4 answered nothing: $(ctl messages 6 | jq -c '.chat')"
+    echo "$line"
+}
+load_cmd() { # x y z slot
+    local line
+    line=$(reply load "$1" "$2" "$3" "$4")
+    [ -n "$line" ] || fail "load $4 answered nothing: $(ctl messages 6 | jq -c '.chat')"
     echo "$line"
 }
 # A storage seeded for the crafting-grid legs: `count` oak planks in its first
@@ -1849,6 +1901,141 @@ line=$(craft_cmd "$CGX" "$Y" "$barrel" 1)
 echo "craft on a barrel (not a modular storage): $line"
 [ "$line" = "minecraft:barrel: not a modular storage" ] || fail "a barrel answered: $line"
 
+say "SAVED RECIPES (slice 17): the GUI list's six slots, stored on the block"
+# Upstream's CraftingGrid.storeRecipe overwrites recipe[index] with the nine ghost
+# cells and their derived output; selectRecipe copies a saved recipe back into
+# those cells. The pin cannot draw the panel, so the six slots are the block's
+# saved `recipes` key and `recipes`/`save`/`load` are the surface.
+line=$(recipes_cmd "$CGX" "$Y" "$CGZ")
+echo "saved recipes (fresh block): $line"
+[ "$line" = "$STORAGE: saved recipes 1=empty, 2=empty, 3=empty, 4=empty, 5=empty, 6=empty" ] \
+    || fail "a fresh block's recipe list: $line"
+line=$(load_cmd "$CGX" "$Y" "$CGZ" 1)
+echo "load a slot with no saved recipe: $line"
+[ "$line" = "$STORAGE: slot 1 is empty" ] || fail "an empty slot answered: $line"
+line=$(grid_cmd "$CGX" "$Y" "$CGZ")
+[ "$line" = "$STORAGE: pattern empty" ] || fail "a refused load changed the pattern: $line"
+
+say "the ghost cells rule holds for the recipe list too: an unlocked storage refuses a write"
+line=$(reply lock "$CGX" "$Y" "$CGZ")
+echo "unlock: $line"
+[ "$line" = "$STORAGE: unlocked" ] || fail "the unlock answered: $line"
+line=$(grid_set "$CGX" "$Y" "$CGZ" 1 minecraft:oak_planks)
+echo "grid 1 while unlocked: $line"
+[ "$line" = "$STORAGE: lock the storage to change the pattern" ] \
+    || fail "an unlocked pattern took a cell: $line"
+line=$(reply lock "$CGX" "$Y" "$CGZ")
+echo "lock again: $line"
+[ "$line" = "$STORAGE: locked" ] || fail "the lock answered: $line"
+
+say "Store overwrites one slot with the nine cells and the recipe table's output"
+line=$(grid_set "$CGX" "$Y" "$CGZ" 1 minecraft:oak_planks)
+echo "grid 1 oak_planks: $line"
+line=$(grid_set "$CGX" "$Y" "$CGZ" 4 minecraft:oak_planks)
+echo "grid 4 oak_planks: $line"
+[ "$line" = "$STORAGE: pattern 1=minecraft:oak_planks, 4=minecraft:oak_planks -> minecraft:stick x4" ] \
+    || fail "the stick pattern before Store: $line"
+line=$(save_cmd "$CGX" "$Y" "$CGZ" 1)
+echo "save slot 1: $line"
+[ "$line" = "$STORAGE: saved slot 1: pattern 1=minecraft:oak_planks, 4=minecraft:oak_planks -> minecraft:stick x4" ] \
+    || fail "Store answered: $line"
+saved=$(data_block "$CGX" "$Y" "$CGZ" recipes)
+echo "saved recipes key: $saved"
+for part in Items Result Keep Int; do
+    case "$saved" in
+        *"$part"*) ;;
+        *) fail "the saved recipes list has no $part key: $saved" ;;
+    esac
+done
+line=$(recipes_cmd "$CGX" "$Y" "$CGZ")
+echo "saved recipes after Store: $line"
+[ "$line" = "$STORAGE: saved recipes 1=minecraft:stick x4, 2=empty, 3=empty, 4=empty, 5=empty, 6=empty" ] \
+    || fail "the recipe list after Store: $line"
+line=$(load_cmd "$CGX" "$Y" "$CGZ" 2)
+echo "load another empty slot: $line"
+[ "$line" = "$STORAGE: slot 2 is empty" ] || fail "an empty slot beside a filled one answered: $line"
+
+say "a double-click on the filled row copies its cells back, and the craft consumes them"
+line=$(grid_clear "$CGX" "$Y" "$CGZ")
+echo "grid clear before load: $line"
+[ "$line" = "$STORAGE: pattern empty" ] || fail "grid clear answered: $line"
+line=$(load_cmd "$CGX" "$Y" "$CGZ" 1)
+echo "load slot 1: $line"
+[ "$line" = "$STORAGE: loaded slot 1: pattern 1=minecraft:oak_planks, 4=minecraft:oak_planks -> minecraft:stick x4" ] \
+    || fail "Load answered: $line"
+line=$(grid_cmd "$CGX" "$Y" "$CGZ")
+echo "pattern after load: $line"
+[ "$line" = "$STORAGE: pattern 1=minecraft:oak_planks, 4=minecraft:oak_planks -> minecraft:stick x4" ] \
+    || fail "Load did not restore the cells: $line"
+# The earlier grid phase finished its own craft with an empty storage; this leg
+# seeds the two planks its loaded recipe will consume.
+seed_crafting_storage "$CGX" "$Y" "$CGZ" 2
+before_sticks=$(count_item minecraft:stick)
+before_planks=$(planks_at "$CGX" "$Y" "$CGZ")
+echo "before the craft: sticks $before_sticks, storage planks $before_planks"
+[ "$before_planks" = 2 ] || fail "the rig's storage holds $before_planks planks, expected 2"
+line=$(craft_cmd "$CGX" "$Y" "$CGZ" 1)
+echo "craft the loaded recipe: $line"
+[ "$line" = "$STORAGE: crafted 4 minecraft:stick" ] || fail "the loaded recipe's craft answered: $line"
+sticks=$(count_item minecraft:stick)
+planks=$(planks_at "$CGX" "$Y" "$CGZ")
+echo "after the craft: sticks $sticks, storage planks $planks"
+[ "$sticks" = $((before_sticks + 4)) ] \
+    || fail "the loaded recipe made $sticks sticks, expected $((before_sticks + 4))"
+[ "$planks" = 0 ] || fail "the loaded recipe's craft left $planks planks, expected 0 (two consumed)"
+
+if [ "$SAVEDRECIPE_SELFTEST" = 1 ]; then
+    say "SAVEDRECIPE_SELFTEST: assert the loaded recipe made NO sticks (must fail)"
+    fail "the loaded recipe crafted 4 minecraft:stick (sticks $before_sticks -> $sticks) from the saved cells and the storage fell $before_planks -> $planks, so this inverted assertion fails as it must"
+fi
+
+say "the saved list is the block's data: it survives a relaunch"
+ctl quit >/dev/null 2>&1 || true
+sleep 5
+rm -f "$SOCK"
+launch "$GAME"
+ctl wait 20 >/dev/null
+line=$(recipes_cmd "$CGX" "$Y" "$CGZ")
+echo "saved recipes after the relaunch: $line"
+[ "$line" = "$STORAGE: saved recipes 1=minecraft:stick x4, 2=empty, 3=empty, 4=empty, 5=empty, 6=empty" ] \
+    || fail "the relaunch lost the saved recipes: $line"
+line=$(load_cmd "$CGX" "$Y" "$CGZ" 1)
+echo "load slot 1 after the relaunch: $line"
+[ "$line" = "$STORAGE: loaded slot 1: pattern 1=minecraft:oak_planks, 4=minecraft:oak_planks -> minecraft:stick x4" ] \
+    || fail "the relaunch lost the saved recipe's cells: $line"
+
+say "a second Store overwrites the slot; an empty pattern and an out-of-range slot refuse"
+line=$(grid_clear "$CGX" "$Y" "$CGZ")
+[ "$line" = "$STORAGE: pattern empty" ] || fail "grid clear after the relaunch: $line"
+line=$(grid_set "$CGX" "$Y" "$CGZ" 1 minecraft:cobblestone)
+echo "grid 1 cobblestone: $line"
+line=$(save_cmd "$CGX" "$Y" "$CGZ" 1)
+echo "overwrite slot 1: $line"
+[ "$line" = "$STORAGE: saved slot 1: pattern 1=minecraft:cobblestone -> no recipe" ] \
+    || fail "the overwrite answered: $line"
+line=$(grid_clear "$CGX" "$Y" "$CGZ")
+line=$(load_cmd "$CGX" "$Y" "$CGZ" 1)
+echo "load the overwritten slot: $line"
+[ "$line" = "$STORAGE: loaded slot 1: pattern 1=minecraft:cobblestone -> no recipe" ] \
+    || fail "slot 1 was not overwritten: $line"
+# A slot-range refusal is emitted by the command dispatcher with no block-id
+# prefix, so it does not match `reply`'s prefixed-line filter: read the newest
+# chat line directly for these two.
+plain_reply() { ctl chat "/rftoolsstorage $*" >/dev/null; ctl wait 8 >/dev/null; ctl messages 1 | jq -r '.chat[0] // ""'; }
+line=$(plain_reply save "$CGX" "$Y" "$CGZ" 7)
+echo "save slot 7: $line"
+[ "$line" = "the recipe list has slots 1 to 6" ] || fail "an out-of-range slot answered: $line"
+line=$(plain_reply load "$CGX" "$Y" "$CGZ" 0)
+echo "load slot 0: $line"
+[ "$line" = "the recipe list has slots 1 to 6" ] || fail "slot 0 answered: $line"
+line=$(grid_clear "$CGX" "$Y" "$CGZ")
+line=$(save_cmd "$CGX" "$Y" "$CGZ" 4)
+echo "save an empty pattern: $line"
+[ "$line" = "$STORAGE: the pattern is empty" ] || fail "an empty pattern was stored: $line"
+line=$(recipes_cmd "$CGX" "$Y" "$barrel")
+echo "recipes on a barrel: $line"
+[ "$line" = "minecraft:barrel: not a modular storage" ] || fail "a barrel's recipe list: $line"
+
 say "ACCESS (slice 16): a container the caller may not use is neither read nor routed into"
 # The finding: the scanner's box reaches 20 blocks, so "the caller may touch the
 # scanner" is not an authorization for the cell it reaches. The engine's own
@@ -1946,9 +2133,32 @@ echo "insert: $line"
 
 say "a star on a locked cell is refused, so the list cannot be pointed at it"
 after=$(energy_of "$AX" "$AY" "$AZ")
+line=$(routable_cmd "$AX" "$AY" "$AZ" "$LOCKED_X" "$AY" "$AZ" on)
+echo "routable on (locked): $line"
+[ "$line" = "$SCANNER: $LOCKED_X $AY $AZ is not an inventory in the scan box" ] || fail "the locked cell took a star: $line"
+saved=$(data_block "$AX" "$AY" "$AZ" routable)
+echo "saved routable with the locked cell starred before its lock: $saved"
+case "$saved" in
+    *"$LOCKED_X, $AY, $AZ"*) ;;
+    *) fail "the locked chest lost its pre-lock star before the removal leg: $saved" ;;
+esac
+
+say "but removing that star needs no target: the locked cell un-stars and the saved list drops it"
 line=$(routable_cmd "$AX" "$AY" "$AZ" "$LOCKED_X" "$AY" "$AZ" off)
 echo "routable off (locked): $line"
-[ "$line" = "$SCANNER: $LOCKED_X $AY $AZ is not an inventory in the scan box" ] || fail "the locked cell took a star change: $line"
+if [ "$OWNERLESS_SELFTEST" = 1 ]; then
+    say "OWNERLESS_SELFTEST: assert the locked cell kept its star (must fail)"
+    [ "$line" = "$SCANNER: $LOCKED_X $AY $AZ is not an inventory in the scan box" ] \
+        || fail "routable off answered '$line' and removed the locked cell's star, so this inverted assertion fails as it must"
+fi
+[ "$line" = "$SCANNER: routable $LOCKED_X $AY $AZ off" ] || fail "the locked cell's star could not be removed: $line"
+saved=$(data_block "$AX" "$AY" "$AZ" routable)
+echo "saved routable after the locked cell un-starred: $saved"
+case "$saved" in
+    *"$LOCKED_X, $AY, $AZ"*) fail "the saved star list still names the locked cell: $saved" ;;
+    *"$AX, $AY, $OPEN_Z"*) ;;
+    *) fail "the saved star list lost the open chest's star too: $saved" ;;
+esac
 line=$(select_cmd "$AX" "$AY" "$AZ" "$LOCKED_X" "$AY" "$AZ")
 echo "select (locked): $line"
 [ "$line" = "$SCANNER: $LOCKED_X $AY $AZ is not an inventory in the scan box" ] || fail "the locked cell took the selection: $line"
@@ -1984,6 +2194,33 @@ echo "scan after the unlock: $line"
 echo "$line" | grep -q "minecraft:dirt 32" || fail "the unlocked chest's dirt is still not listed: $line"
 echo "$line" | grep -q "minecraft:stone 128" || fail "the unlocked scan lost the open chest: $line"
 echo "buffer after the access leg: $after"
+
+say "a request with the out slot already holding the same kind gives the player exactly what was pulled"
+# The out slot holds 5 stone; the chest holds 128. Requesting 10 must hand the
+# player 10 — never the slot's own 5 on top (the delivery-counts finding) — and
+# the out slot keeps its 5, the chest drops by exactly 10, one tenth-price paid.
+ctl command "clear @a" >/dev/null
+ctl wait 4
+seed_slots "$AX" "$AY" "$AZ" '{Slot: 1b, id: "minecraft:stone", count: 5}'
+ctl wait 6
+out_before=$(data_block "$AX" "$AY" "$AZ" 'Items[0].count')
+echo "out slot before the same-kind request: $out_before stone"
+[ "$out_before" = "5" ] || fail "the out slot seeded $out_before stone, expected 5"
+set_energy "$AX" "$AY" "$AZ" 5000
+before=$(energy_of "$AX" "$AY" "$AZ")
+line=$(request_cmd "$AX" "$AY" "$AZ" minecraft:stone 10)
+echo "request 10 stone (out slot holds 5): $line"
+[ "$line" = "$SCANNER: pulled 10 minecraft:stone ($((before - 10))/$MAX_FE FE)" ] || fail "the same-kind request answered: $line"
+held=$(count_item minecraft:stone)
+chest_after=$(inv_total "$AX" "$AY" "$OPEN_Z")
+out_after=$(data_block "$AX" "$AY" "$AZ" 'Items[0].count')
+energy_after=$(energy_of "$AX" "$AY" "$AZ")
+echo "after: player stone $held, open chest $chest_after, out slot $out_after, buffer $energy_after"
+[ "$held" = "10" ] || fail "the player holds $held stone, expected exactly the 10 pulled (not the out slot's own 5 on top)"
+[ "$chest_after" = "118" ] || fail "the open chest holds $chest_after stone, expected 118 (128 - 10)"
+[ "$out_after" = "5" ] || fail "the out slot holds $out_after stone after the player request, expected its own 5 untouched"
+[ "$energy_after" = "$((before - 10))" ] || fail "the same-kind request charged to $energy_after, expected one tenth-price off $before"
+[ "$(inv_total "$LOCKED_X" "$AY" "$AZ")" = "32" ] || fail "the same-kind request touched the dirt chest"
 
 say "the scanner's loot table drops its own item on a survival break"
 BX=$((X + 2))
@@ -2052,4 +2289,98 @@ echo "give rftoolsbase:machine_frame: $frame"
 echo "$frame" | grep -q 'unknown item' || fail "this build has rftoolsbase:machine_frame, so the recipe is not blocked and must be crafted: $frame"
 
 ctl close >/dev/null 2>&1 || true
-echo "PASS: the storage scanner places and reads back with its facing; a fresh one has no power (no power (0/50000 FE)) and reads nothing; at its default radius 1 it finds nothing two blocks away; /rftoolsstorage radius 2 widens the box and the scan answers minecraft:stone 64 for a chest two blocks away while the chest three away (minecraft:dirt 32) is outside it; radius 3 lists both, one entry a kind; every scan costs rfPerRequest (5,000 -> 4,900 -> 4,800 -> 4,700, printed in the reply); THE SCAN FILTER (the GUI's search box) keeps '@minecraft' listing both kinds, narrows 'dirt' to minecraft:dirt 32 and 'stone' to minecraft:stone 64, answers 'empty' for '@nomatch' with the price still paid (4,600), and leaves the unfiltered scan listing both (4,500) as the differential; THE SORT CHOICE orders the list (Amount- = dirt 64, stone 32, Amount+ = stone 32, dirt 64, Name = dirt 64, stone 32, Mod puts rftoolsstorage:storage_module0 after both minecraft kinds), and the saved AMOUNT_DESCENDING mode orders the list after a relaunch too (stone 64, dirt 32); an emptied buffer refuses with no power and reads nothing, and charging it again makes the scan answer again; scan and radius refuse a chest and the modular storage (not a storage scanner); the radius and the buffer survive a relaunch; THE INJECT TICK pushes 64 stone from the in-slot into the empty chest two blocks away so its Items[0] reads minecraft:stone x64 while the buffer drops by exactly one rfPerInsert (5000 -> 4980), and with the buffer at 0 the next stack stays in the slot and the chest keeps its 64, recharging proving the stall was the power (chest 128); the auto slot routes too (chest 160); items the game puts in the container are routed for one rfPerInsert; a stack nothing accepts is still charged one attempt (20 FE pays one, 19 pays none) and stays in the slot; the walk passes a full barrel for the chest behind it; the tick never writes the out slot; THE REQUEST PATH pulls 32 stone from a chest of 128 into the player's inventory (the reference's straight-to-inventory default), leaving the chest at 96 and the buffer at 4,990 for an explicit count, refuses a kind nothing holds and charges nothing, refuses below the price with the price line (costs 10, have 9), sends a ctl command's 16-stone request straight to the player too, and refuses a request whose out slot holds another kind without pulling or charging; THE INSERT PATH pushes the player's 64 stone into the chest two blocks away so its Items[0] reads minecraft:stone x64 and empties the player's stack for exactly one rfPerInsert (5000 -> 4980), inserts an explicit 10 of 64 for one more rfPerInsert, takes only the 32 a nearly-full barrel has room for and charges NOTHING for the partial insert, moves nothing and charges nothing against a full barrel (the player keeps 64), refuses a box with no routable inventory (there are no routable inventories, no charge) and refuses a chest (not a storage scanner); THE GIVE PATH hands the whole stack (64) straight to the player from a chest of 64, empties the chest and charges the FULL rfPerRequest (5000 -> 4900) with the out slot still holding the request counterfactual's dirt (it has no out slot), hands exactly one item with [single] (chest 3 -> 2, buffer 4900 -> 4800), refuses a kind nothing holds and charges nothing, and refuses below the full price with the price line (costs 100, have 99) without touching the chest, and a give on a chest is refused as not a storage scanner; the loot table drops the scanner on a survival break; the modular storage still answers 0/0 empty no module; a barrel answers not a storage scanner to the same commands; and THE ROUTABLE STAR LIST starts empty (a fresh scanner's tick routes its 64 stone nowhere and still pays one rfPerInsert), routes only the starred chest (B takes 64 while the un-starred A stays empty), still lists the un-starred A's 32 dirt in the scan (the star filters routing, not the list), restores the walk when A is re-starred (A 96), and survives a relaunch (the saved list names A, which then takes another stack, 160); THE EXPORT CHOICE (the GUI's 'Export to current container') sends the in-slot's 64 stone only to the selected inventory (B 64, A 0) for one rfPerInsert, follows the list's row (selecting A makes A 64 while B keeps its 64), saves the choice and the selection with the block so both survive a relaunch, does not fall through to the walk from a selected full barrel (the in-slot keeps its 64 and A and B stay at 64), and 'export first' restores the starred walk, which routes the same stack to B (128); THE ROW CONTENTS VIEW (the GUI list's per-row contents) answers 'contents B' with B's 128 stone and 'contents A' with A's 64 at buffer 0 and leaves the buffer at 0 (a listing is not a request), lists only the starred inventories in 'contents all' (un-starring B leaves A's 64 while B's own row still lists its 128, with nothing starred the all row is 'empty', and starring B alone lists 128), and refuses a cell outside the box, the scanner's own cell and an empty cell with 'is not an inventory in the scan box', also free; THE CRAFTING GRID (the jar's ghost pattern and its four craft buttons, carried as the grid and craft commands) reads a fresh block's pattern as empty and refuses a craft, matches the game's own recipe table (a cobblestone cell is no recipe and takes nothing, one plank is the shapeless oak button, two planks in the stick shape are minecraft:stick x4 and the saved grid key holds the two cells), crafts 4 sticks out of the storage for one set and takes exactly one plank a cell (8 -> 6, player 0 -> 4), takes one set for 4 (4 planks) and two for 8 (0 planks, 16 sticks), answers 'missing cell 1: 16 minecraft:oak_planks, cell 4: 16 minecraft:oak_planks' on an empty storage without taking anything and then crafts a whole stack (64 sticks) from 32 planks, takes the player's 2 planks before the storage's 8 (upstream's first-source order) and leaves the storage at 8, refuses an unlocked storage (missing 1 a cell, the storage keeps its 8) and refuses a cell write while unlocked ('lock the storage to change the pattern'), keeps the pattern and crafts again after a relaunch (4 more sticks), and clears with grid clear (the pattern is empty again); THE ACCESS RULE (slice 16: a scanner belongs to whoever placed it, and every cell a walk touches must be one the caller may act at and must carry no vanilla lock) hides a starred but locked chest from the scan, from the all row and from its own row (refused as is not an inventory in the scan box), refuses to star or select it, pulls nothing from it for a request or a give (nothing to pull, nothing to give, chest and buffer unchanged), routes the insert past it into the open chest (64 -> 128, one rfPerInsert) while it keeps its 32 dirt, refuses every cell to an adventure caller (scan empty, the row refused) and lists them again for a creative one, and lists the chest's 32 dirt only after the lock is removed (the differential), with a failed delivery leaving items and FE whole"
+
+say "== THE TABLET: the scanner's handheld remote (slice 18) =="
+# The jar's StorageScannerTabletItem opens the scanner's GUI from the hand. Here
+# the pin's item-keyed, blockless menu surface does the same: right click runs the
+# very same priced scan helper and opens a menu whose title is that reply and
+# whose nine slots show its rows. A tablet with no scanner in reach refuses.
+TX=$((X - 7))
+TY=$Y
+TZ=$((Z1 + 6))
+ctl command "clear @a" >/dev/null
+ctl setblock "$TX" "$((TY - 1))" "$TZ" minecraft:stone >/dev/null
+# The platform's floor is at y=100 and the player's feet at y=101; the chest
+# sits two blocks to the scanner's side on the scanner's own floor level.
+ctl setblock "$TX" "$((TY - 2))" "$((TZ + 2))" minecraft:stone >/dev/null
+ctl setblock "$((TX + 2))" "$((TY - 1))" "$TZ" minecraft:stone >/dev/null
+ctl give "$SCANNER" 1 >/dev/null || fail "cannot give a scanner for the tablet leg"
+ctl wait 6
+place_held "$TX" "$TY" "$TZ" "$SCANNER"
+[ "$(block_name "$TX" "$TY" "$TZ")" = "$SCANNER" ] \
+    || fail "the tablet rig's scanner is $(block_name "$TX" "$TY" "$TZ")"
+line=$(radius_cmd "$TX" "$TY" "$TZ" 2)
+echo "tablet rig radius: $line"
+fill_chest "$((TX + 2))" "$TY" "$TZ" minecraft:stone 64
+set_energy "$TX" "$TY" "$TZ" 5000
+before=$(energy_of "$TX" "$TY" "$TZ")
+ctl command "clear @a" >/dev/null
+ctl give "$TABLET" 1 >/dev/null || fail "cannot give the tablet"
+ctl wait 8
+ctl select "$TABLET" >/dev/null || fail "cannot select the tablet"
+ctl wait 6
+ctl use-item >/dev/null || fail "the tablet's use did not run"
+ctl wait 12
+menu=$(ctl screen)
+echo "tablet screen json: $(jq -c '{screen, title, rows: [.slots[]? | select(.slot >= 300 and ((.item // "") != "")) | {slot, item, count}]}' <<<"$menu")"
+title=$(jq -r '[.title[]?.text] | join("")' <<<"$menu")
+rows=$(jq -r '[.slots[]? | select(.slot >= 300 and ((.item // "") != "")) | "\(.item) x\(.count)"] | join(", ")' <<<"$menu")
+after=$(energy_of "$TX" "$TY" "$TZ")
+echo "tablet menu title: $title"
+echo "tablet menu rows: $rows"
+echo "tablet scan buffer: $before -> $after"
+case "$title" in
+    *"minecraft:stone 64"*) ;;
+    *) fail "the tablet's menu did not name the stone: '$title'" ;;
+esac
+case "$title" in
+    *"($((before - 100))/50000 FE)"*) ;;
+    *) fail "the tablet did not charge one rfPerRequest (buffer $before -> $after): '$title'" ;;
+esac
+[ "$((before - after))" = 100 ] \
+    || fail "the tablet charged $((before - after)) FE, not one rfPerRequest: '$title'"
+case "$rows" in
+    *"minecraft:stone x64"*) ;;
+    *) fail "the tablet's nine slots did not show the scanned stack: '$rows'" ;;
+esac
+if [ "$TABLET_SELFTEST" = 1 ]; then
+    say "TABLET_SELFTEST: assert the tablet saw dirt 32 and charged nothing (must fail)"
+    case "$title" in
+        *"minecraft:dirt 32"*) ;;
+        *) fail "the tablet named '$title' and charged $((before - after)) FE, so this inverted assertion fails as it must" ;;
+    esac
+fi
+
+say "the same scanner's own command answers the same scan for the next rfPerRequest"
+ctl close >/dev/null 2>&1 || true
+ctl wait 4
+direct=$(scan "$TX" "$TY" "$TZ")
+direct_after=$(energy_of "$TX" "$TY" "$TZ")
+echo "direct scan: $direct; buffer now $direct_after"
+case "$direct" in
+    *"minecraft:stone 64"*) ;;
+    *) fail "the direct scan lost the chest: $direct" ;;
+esac
+[ "$direct_after" = "$((after - 100))" ] \
+    || fail "the direct scan charged $((after - direct_after)) FE, not the tablet's $((before - after))"
+
+say "a tablet with no scanner in reach refuses instead of opening an empty screen"
+ctl command "execute in minecraft:overworld run tp @s $((X + 30)).5 $Y $((Z1 + 30)).5" >/dev/null
+ctl wait 8
+ctl close >/dev/null 2>&1 || true
+ctl command "clear @a" >/dev/null
+ctl give "$TABLET" 1 >/dev/null || fail "cannot give the tablet for the refusal leg"
+ctl wait 8
+ctl select "$TABLET" >/dev/null || fail "cannot select the refusal tablet"
+ctl wait 6
+ctl use-item >/dev/null || fail "the tablet's use with no network did not run"
+ctl wait 8
+chat=$(ctl messages 10 | jq -r '.chat[]')
+echo "tablet with no network: $(grep -m1 'no scanner network' <<<"$chat" || true)"
+grep -q 'no scanner network in range' <<<"$chat" \
+    || fail "an out-of-range tablet did not refuse: $(jq -c '.chat' <<<"$(ctl messages 6)")"
+screen=$(ctl screen | jq -r '.screen // "unknown"')
+echo "tablet with no network, screen: $screen"
+[ "$screen" = "playing" ] || fail "an out-of-range tablet opened a screen: $screen"
+
+echo "PASS: the storage scanner places and reads back with its facing; a fresh one has no power (no power (0/50000 FE)) and reads nothing; at its default radius 1 it finds nothing two blocks away; /rftoolsstorage radius 2 widens the box and the scan answers minecraft:stone 64 for a chest two blocks away while the chest three away (minecraft:dirt 32) is outside it; radius 3 lists both, one entry a kind; every scan costs rfPerRequest (5,000 -> 4,900 -> 4,800 -> 4,700, printed in the reply); THE SCAN FILTER (the GUI's search box) keeps '@minecraft' listing both kinds, narrows 'dirt' to minecraft:dirt 32 and 'stone' to minecraft:stone 64, answers 'empty' for '@nomatch' with the price still paid (4,600), and leaves the unfiltered scan listing both (4,500) as the differential; THE SORT CHOICE orders the list (Amount- = dirt 64, stone 32, Amount+ = stone 32, dirt 64, Name = dirt 64, stone 32, Mod puts rftoolsstorage:storage_module0 after both minecraft kinds), and the saved AMOUNT_DESCENDING mode orders the list after a relaunch too (stone 64, dirt 32); an emptied buffer refuses with no power and reads nothing, and charging it again makes the scan answer again; scan and radius refuse a chest and the modular storage (not a storage scanner); the radius and the buffer survive a relaunch; THE INJECT TICK pushes 64 stone from the in-slot into the empty chest two blocks away so its Items[0] reads minecraft:stone x64 while the buffer drops by exactly one rfPerInsert (5000 -> 4980), and with the buffer at 0 the next stack stays in the slot and the chest keeps its 64, recharging proving the stall was the power (chest 128); the auto slot routes too (chest 160); items the game puts in the container are routed for one rfPerInsert; a stack nothing accepts is still charged one attempt (20 FE pays one, 19 pays none) and stays in the slot; the walk passes a full barrel for the chest behind it; the tick never writes the out slot; THE REQUEST PATH pulls 32 stone from a chest of 128 into the player's inventory (the reference's straight-to-inventory default), leaving the chest at 96 and the buffer at 4,990 for an explicit count, refuses a kind nothing holds and charges nothing, refuses below the price with the price line (costs 10, have 9), sends a ctl command's 16-stone request straight to the player too, and refuses a request whose out slot holds another kind without pulling or charging; THE INSERT PATH pushes the player's 64 stone into the chest two blocks away so its Items[0] reads minecraft:stone x64 and empties the player's stack for exactly one rfPerInsert (5000 -> 4980), inserts an explicit 10 of 64 for one more rfPerInsert, takes only the 32 a nearly-full barrel has room for and charges NOTHING for the partial insert, moves nothing and charges nothing against a full barrel (the player keeps 64), refuses a box with no routable inventory (there are no routable inventories, no charge) and refuses a chest (not a storage scanner); THE GIVE PATH hands the whole stack (64) straight to the player from a chest of 64, empties the chest and charges the FULL rfPerRequest (5000 -> 4900) with the out slot still holding the request counterfactual's dirt (it has no out slot), hands exactly one item with [single] (chest 3 -> 2, buffer 4900 -> 4800), refuses a kind nothing holds and charges nothing, and refuses below the full price with the price line (costs 100, have 99) without touching the chest, and a give on a chest is refused as not a storage scanner; the loot table drops the scanner on a survival break; the modular storage still answers 0/0 empty no module; a barrel answers not a storage scanner to the same commands; and THE ROUTABLE STAR LIST starts empty (a fresh scanner's tick routes its 64 stone nowhere and still pays one rfPerInsert), routes only the starred chest (B takes 64 while the un-starred A stays empty), still lists the un-starred A's 32 dirt in the scan (the star filters routing, not the list), restores the walk when A is re-starred (A 96), and survives a relaunch (the saved list names A, which then takes another stack, 160); THE EXPORT CHOICE (the GUI's 'Export to current container') sends the in-slot's 64 stone only to the selected inventory (B 64, A 0) for one rfPerInsert, follows the list's row (selecting A makes A 64 while B keeps its 64), saves the choice and the selection with the block so both survive a relaunch, does not fall through to the walk from a selected full barrel (the in-slot keeps its 64 and A and B stay at 64), and 'export first' restores the starred walk, which routes the same stack to B (128); THE ROW CONTENTS VIEW (the GUI list's per-row contents) answers 'contents B' with B's 128 stone and 'contents A' with A's 64 at buffer 0 and leaves the buffer at 0 (a listing is not a request), lists only the starred inventories in 'contents all' (un-starring B leaves A's 64 while B's own row still lists its 128, with nothing starred the all row is 'empty', and starring B alone lists 128), and refuses a cell outside the box, the scanner's own cell and an empty cell with 'is not an inventory in the scan box', also free; THE CRAFTING GRID (the jar's ghost pattern and its four craft buttons, carried as the grid and craft commands) reads a fresh block's pattern as empty and refuses a craft, matches the game's own recipe table (a cobblestone cell is no recipe and takes nothing, one plank is the shapeless oak button, two planks in the stick shape are minecraft:stick x4 and the saved grid key holds the two cells), crafts 4 sticks out of the storage for one set and takes exactly one plank a cell (8 -> 6, player 0 -> 4), takes one set for 4 (4 planks) and two for 8 (0 planks, 16 sticks), answers 'missing cell 1: 16 minecraft:oak_planks, cell 4: 16 minecraft:oak_planks' on an empty storage without taking anything and then crafts a whole stack (64 sticks) from 32 planks, takes the player's 2 planks before the storage's 8 (upstream's first-source order) and leaves the storage at 8, refuses an unlocked storage (missing 1 a cell, the storage keeps its 8) and refuses a cell write while unlocked ('lock the storage to change the pattern'), keeps the pattern and crafts again after a relaunch (4 more sticks), and clears with grid clear (the pattern is empty again); THE ACCESS RULE (slice 16: a scanner belongs to whoever placed it, and every cell a walk touches must be one the caller may act at and must carry no vanilla lock) hides a starred but locked chest from the scan, from the all row and from its own row (refused as is not an inventory in the scan box), refuses to star or select it, pulls nothing from it for a request or a give (nothing to pull, nothing to give, chest and buffer unchanged), routes the insert past it into the open chest (64 -> 128, one rfPerInsert) while it keeps its 32 dirt, refuses every cell to an adventure caller (scan empty, the row refused) and lists them again for a creative one, and lists the chest's 32 dirt only after the lock is removed (the differential), with a failed delivery leaving items and FE whole; and THE SIX SAVED RECIPES (slice 17: the GUI list's storeRecipe/selectRecipe slots, the block's recipes key and recipes/save/load) list six empty slots on a fresh storage and refuse a load of an empty one, obey the ghost cells' locked-only rule, store the stick pattern (nine cells, derived output, NBT Items/Result/Keep/Int) into slot 1, name it in the readout, restore the exact cells on load, craft 4 sticks out of the two planks the loaded recipe consumes (sticks 88 -> 92, planks 2 -> 0), keep the list and the cells across a relaunch, overwrite slot 1 with a cobblestone pattern, and refuse an empty pattern, slots 0 and 7 and a barrel; and THE OWNERLESS FIX (slice 19) un-stars a chest that was locked after it was starred (routable off answers while locked and the saved list drops the cell, while routable on stays refused), and a request whose out slot already holds 5 of the same kind hands the player exactly the 10 pulled (chest 128 -> 118, out slot keeps its 5, one tenth-price)"

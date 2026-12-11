@@ -65,6 +65,19 @@ jar's `getInventoryForBlock` never spends the buffer); a cell the scan did not f
 outside the box, the scanner itself, another scanner or an empty cell — is refused
 with `… is not an inventory in the scan box`.
 
+**The tablet (the scanner's remote screen).** `rftoolsstorage:tablet_scanner` is
+the jar's handheld remote. A right click resolves a scanner — the one linked in
+the item's `minecraft:custom_data` (`rftoolsstorage.scanner = [x, y, z]`), else the
+nearest one in reach — checks the same owner/reach rule a command does, and runs
+the **same** scan helper a `/rftoolsstorage scan` runs: one `rfPerRequest`, the
+same reply and the same `no power` refusal. It then opens a blockless mod menu
+(`PlayerRef::open_mod_menu`, the pin's item-keyed screen surface) whose title is
+that reply and whose nine slots show its item rows; the typed menu `extra` carries
+the scanner cell, the FE left and the reply. With no scanner in reach the tablet
+refuses instead of opening an empty screen. Menu-slot clicks (request/give for a
+row) are not wired — the headless harness cannot click slots and the commands
+already carry those paths.
+
 **The storage's crafting grid.** The jar's side panel (`CraftingGridInventory`,
 `GuiCraftingGrid`) is a nine-cell recipe **memory** — its ghost cells hold items and
 never take them — plus four craft buttons (`1`, `4`, `8`, `*`) that craft out of the
@@ -77,6 +90,13 @@ taken), so the memory is the block's saved `grid` key and the buttons are
 of it, `grid … <cell 1..9> <item>` fills a cell (a cell is only editable while the
 storage is locked, as the jar's ghost cells are) and `grid … clear` empties them. A
 batch the sources cannot cover takes nothing and answers what is missing per cell.
+
+The side panel's **six saved recipes** (`CraftingGrid.recipes`, `storeRecipe`/`selectRecipe`) are
+the block's `recipes` key: `save <x> <y> <z> <1..6>` overwrites one slot with the current nine
+cells and derived output, `load <x> <y> <z> <1..6>` copies a saved recipe back into the live
+pattern (an empty slot refuses and leaves the pattern alone), and `recipes <x> <y> <z>` lists
+the six results. As with the pattern's cells, a slot is writable only while the storage is
+locked. The visual ghost panel itself is not ported — the pin has no ghost slot kind.
 
 ## Commands
 
@@ -99,18 +119,25 @@ batch the sources cannot cover takes nothing and answers what is missing per cel
 | `/rftoolsstorage grid <x> <y> <z> <cell 1..9> <item>` | fills a pattern cell (the jar's ghost cells; locked storage only; `minecraft:air` empties one) |
 | `/rftoolsstorage grid <x> <y> <z> clear` | empties the whole pattern |
 | `/rftoolsstorage craft <x> <y> <z> <1\|4\|8\|stack>` | the GUI's four craft buttons: crafts the pattern out of the player's inventory and then the locked storage, handing the result over |
+| `/rftoolsstorage recipes <x> <y> <z>` | the side panel's six saved recipe slots and what each makes |
+| `/rftoolsstorage save <x> <y> <z> <slot 1..6>` | stores the current pattern over that slot (the jar's `Store` button); locked storage only |
+| `/rftoolsstorage load <x> <y> <z> <slot 1..6>` | copies a saved recipe's nine cells back into the live pattern (double-clicking a list row); an empty slot refuses |
 
 They need an operator or a player within 8 blocks of the block — except a
 **scanner**, which belongs to the player who placed it (an operator may always
-drive it, and a scanner placed by anything but a player keeps the reach rule).
-The scanner's walks also check every **cell** they touch: an inventory is read,
-pulled from or pushed into only when the caller may act at it
-(`Player.mayUseItemAt`: a spectator or an adventure player without a matching
-`can_place_on` is refused) and when it carries no vanilla **lock** — a locked
-container opens only for a matching item in hand, which a remote machine cannot
-present, so it is skipped, listed nowhere and never routed into. A delivery that
-fails (a refused give, a refused out-slot write, a walk whose stack cannot be
-built) puts every item back and charges no FE.
+drive it; a scanner placed by anything but a player — by `setblock`, a piston,
+or before owners were recorded in 0.2.16 — is ownerless and only an operator
+may drive it). The scanner's walks also check every **cell** they touch: an
+inventory is read, pulled from or pushed into only when the caller may act at
+it (`Player.mayUseItemAt`: a spectator or an adventure player without a
+matching `can_place_on` is refused), when the caller is authorized for that
+target (an operator, or standing within 8 blocks of the cell itself), and when
+it carries no vanilla **lock** — a locked container opens only for a matching
+item in hand, which a remote machine cannot present, so it is skipped, listed
+nowhere and never routed into. A delivery that fails (a refused give, a
+refused out-slot write, a walk whose stack cannot be built) puts every item
+back and charges no FE, and a player request receives exactly what was pulled
+from the inventories — never the out slot's own contents.
 
 ## What is not ported
 
@@ -121,13 +148,15 @@ per-row contents as `contents`; compact, cycle and visible size are not) and the
 out slot's fill for the
 no-player fallback, the XNet access settings (per-path input/output permissions), the storage control screen module (the give path's own
 caller; its behaviour is carried as `/rftoolsstorage give`),
-the scanner's remote/tablet variant, the claimed-land check as upstream asks it
+the claimed-land check as upstream asks it
 (`canEntityDestroy` with a fake player: the pin has no claim query — the scan is
 guarded by the scanner's owner and by the cell's own `mayUseItemAt`/vanilla lock
 instead, which is all the pin exposes), storage tiers 2-4, the remote module and block, the
-type/filter/dump/control modules, the tablet, the crafting grid's **six saved
-recipes** and its visual ghost panel (the pattern and the four craft buttons are
-carried; the pin has no ghost slot kind, so there is no panel to show it in), the
+type/filter/dump/control modules, the tablet's linked-block GUI list and menu-slot
+clicks (the tablet itself is carried as a remote scan screen), and the crafting
+grid's **visual ghost panel**
+(the pattern, its four craft buttons and its six saved recipes are carried as data and
+commands; the pin has no ghost slot kind, so there is no panel to show them in), the
 comparator
 output, the compat layers (JEI, TOP, XNet, RFToolsUtility), the `list`/`restore`
 commands and the config. The fill-level overlay (`amount`, `type`) is declared and
@@ -139,7 +168,7 @@ reasons: [`notes.md`](notes.md) and [`FINDINGS.md`](FINDINGS.md).
 ## Building
 
 The package pins Horizon (the SDK nightly)
-`0a875da91dbb0fdcb7ba8c42c11341aa229af51a` and horizon-mixins
+`11cd4438f756aa5ed1fb90802dfde0cf7a9e38be` and horizon-mixins
 `e59da9094f0c2fdda6c627fe9eff22dec6a906f0` in [`horizon-mod.toml`](horizon-mod.toml);
 the old `.hnmod` pin (`1d63e0a5…` / `5a64af93…`) is retired with the format.
 

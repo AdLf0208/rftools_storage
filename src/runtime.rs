@@ -407,9 +407,10 @@ pub fn may_inspect(op: bool, same_level: bool, distance: f64) -> bool {
 
 /// Whether a caller may drive the **scanner** at a position: an operator, or the
 /// player who **placed** it, in its level. A scanner whose owner is not recorded —
-/// placed by `setblock`, a piston or a dispenser, or crafted before 0.2.16 — keeps
-/// the reach rule every block had ([`may_inspect`]), so a machine nobody owns is
-/// still usable by whoever stands beside it.
+/// placed by `setblock`, a piston or a dispenser, or placed before 0.2.16 recorded
+/// owners — is **denied to every non-operator**: with no recorded authority, the
+/// reach rule alone would let whoever walks up to an unowned machine drive its
+/// 20-block box (the review's ownerless-scanner finding), so none may.
 ///
 /// Upstream has no owner field: it leaves "may this player use this machine" to
 /// claim mods (`scannerNoRestrictions`, slice 5's `blocked(no permission query)`).
@@ -422,26 +423,39 @@ pub fn scanner_open(
     owner: Option<u128>,
     caller: Option<u128>,
     same_level: bool,
-    distance: f64,
+    _distance: f64,
 ) -> bool {
     match owner {
         Some(owner) => op || (same_level && caller == Some(owner)),
-        None => may_inspect(op, same_level, distance),
+        None => op,
     }
 }
 
+/// How close a non-operator caller must stand to a scanned cell for the walks
+/// to use it: the same reach the port already asks for a block readout
+/// ([`INSPECT_RANGE`]). `Player.mayUseItemAt` alone is not a target
+/// authorization — measured at pin `11cd443` it answers `mayBuild ||
+/// can_place_on`, with no distance and no container test — so without this
+/// range any builder could drain any unlocked chest in the scanner's box from
+/// across the level. Operators are exempt (the review's interim rule until the
+/// SDK grows a real permission query).
+pub const TARGET_RANGE: f64 = INSPECT_RANGE;
+
 /// Whether the walks may use the container at a scanned cell: the caller must be
-/// allowed to **act** there (`Player.mayUseItemAt`, the engine's own use rule) and
-/// the container must carry no vanilla **lock** (`LockCode`: a container that only
-/// opens for a matching item in hand, `BaseContainerBlockEntity.canOpen`). The
-/// scanner can present no key, so a locked container is closed to it — the one
-/// per-container authorization vanilla has (a chest has no owner to compare).
+/// allowed to **act** there (`Player.mayUseItemAt`, the engine's own use rule),
+/// must be **authorized for that target** ([`TARGET_RANGE`] or operator level —
+/// see [`target_open`]'s range note), and the container must carry no vanilla
+/// **lock** (`LockCode`: a container that only opens for a matching item in
+/// hand, `BaseContainerBlockEntity.canOpen`). The scanner can present no key,
+/// so a locked container is closed to it — the one per-container authorization
+/// vanilla has (a chest has no owner to compare).
 ///
-/// `may_act` is the caller's answer for that cell; the block's own tick has no
-/// player and passes `true`, so only a lock can refuse it.
+/// `may_act` is the caller's answer for that cell and `authorized` its range
+/// answer; the block's own tick has no player and passes `true` for both, so
+/// only a lock can refuse it.
 #[must_use]
-pub fn target_open(may_act: bool, locked: bool) -> bool {
-    may_act && !locked
+pub fn target_open(may_act: bool, locked: bool, authorized: bool) -> bool {
+    may_act && authorized && !locked
 }
 
 // --- the storage scanner (slice 5) ----------------------------------------
@@ -1066,6 +1080,15 @@ pub fn request_charge(stored: u32, price: u32, pulled: u32, delivery: Delivery) 
     RequestCharge::Paid(stored - price)
 }
 
+/// The two stack counts a delivered request builds: what the player is given
+/// (exactly what was pulled) and what the out-slot fallback is written with
+/// (the slot's own stack plus what was pulled). The player never receives the
+/// out slot's own contents.
+#[must_use]
+pub fn delivery_counts(pulled: u32, out_count: u32) -> (u32, u32) {
+    (pulled, out_count.saturating_add(pulled))
+}
+
 /// `pulled <n> <item> (<after>/<max> FE)`.
 pub fn request_line(pulled: u32, item: &str, after: u32) -> String {
     format!("pulled {pulled} {item} ({after}/{SCANNER_MAX_ENERGY} FE)")
@@ -1460,6 +1483,217 @@ pub fn pattern_locked_line() -> &'static str {
     "lock the storage to change the pattern"
 }
 
+// --- the six saved recipes (slice 17) --------------------------------------
+
+/// `CraftingGrid.recipes`: upstream's `new RFCraftingRecipe[6]`, the GUI side
+/// panel's recipe list. Cell 1 is the top left of a recipe's nine cells.
+pub const SAVED_RECIPES: usize = 6;
+
+/// One saved recipe. Upstream's `RFCraftingRecipe` keeps nine ingredients, a
+/// result stack, `keepOne` and a `CraftMode` (`Ext`/`Int`/`ExtC`, default `Ext`);
+/// the last two belong to the tablet/crafting-manager automation this port does
+/// not carry, so they are saved with their defaults and no rule reads them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SavedRecipe {
+    pub cells: Vec<Option<Kind>>,
+    pub result: Option<(Kind, u32)>,
+    pub keep_one: bool,
+    pub craft_mode: u8,
+}
+
+/// `CraftingGrid.storeRecipe(index)`: overwrite slot `index` with the live
+/// pattern's nine ghost-input cells and its ghost-output stack. Upstream never
+/// appends — the recipe at that index is replaced, empty cells included.
+/// `false` means the slot is outside the six (the GUI's `-1` selection).
+#[must_use]
+pub fn store_recipe(
+    slots: &mut [Option<SavedRecipe>],
+    at: usize,
+    cells: &[Option<Kind>],
+    result: Option<(Kind, u32)>,
+) -> bool {
+    if at >= SAVED_RECIPES || at >= slots.len() {
+        return false;
+    }
+    slots[at] = Some(SavedRecipe {
+        cells: cells.to_vec(),
+        result,
+        keep_one: false,
+        craft_mode: 0,
+    });
+    true
+}
+
+/// `CraftingGrid.selectRecipe(index)`: the nine cells the GUI writes back into
+/// the live pattern. `None` when the slot is empty or outside the six — a
+/// double-click on an empty row changes nothing upstream.
+#[must_use]
+pub fn select_recipe(slots: &[Option<SavedRecipe>], at: usize) -> Option<Vec<Option<Kind>>> {
+    slots.get(at)?.as_ref().map(|recipe| recipe.cells.clone())
+}
+
+/// The GUI list's six result lines (`GuiCraftingGrid.populateList` calls
+/// `addRecipeLine(recipe.getResult())` for each of the six slots).
+#[must_use]
+pub fn saved_recipes_line(slots: &[Option<SavedRecipe>]) -> String {
+    let listed: Vec<String> = slots
+        .iter()
+        .take(SAVED_RECIPES)
+        .enumerate()
+        .map(
+            |(index, slot)| match slot.as_ref().and_then(|recipe| recipe.result.as_ref()) {
+                Some((kind, count)) => format!("{}={} x{count}", index + 1, kind.label),
+                None => format!("{}=empty", index + 1),
+            },
+        )
+        .collect();
+    format!("saved recipes {}", listed.join(", "))
+}
+
+/// The parsed answer to `save <slot>`: the slot and the pattern stored in it.
+#[must_use]
+pub fn stored_recipe_line(
+    at: usize,
+    cells: &[Option<Kind>],
+    result: Option<(&Kind, u32)>,
+) -> String {
+    format!("saved slot {at}: {}", pattern_line(cells, result))
+}
+
+/// The parsed answer to `load <slot>`: the slot and the pattern now live.
+#[must_use]
+pub fn loaded_recipe_line(
+    at: usize,
+    cells: &[Option<Kind>],
+    result: Option<(&Kind, u32)>,
+) -> String {
+    format!("loaded slot {at}: {}", pattern_line(cells, result))
+}
+
+/// A double-click on a slot with no recipe: nothing is written.
+#[must_use]
+pub fn no_saved_recipe_line(at: usize) -> String {
+    format!("slot {at} is empty")
+}
+
+// --- the handheld tablet (the scanner's remote variant) --------------------
+//
+// The jar's `tablet_scanner` is a remote screen for the storage scanner. The pin's
+// blockless mod-menu surface (`PlayerRef::open_mod_menu`) hands the client a typed
+// `extra` payload with the menu; these rules encode and decode that payload and lay
+// the scan reply out in the menu's slots. They are pure so the shape is pinned by a
+// test before any glue touches the game.
+
+/// The first four bytes of a tablet menu payload: a version marker, so a foreign
+/// menu's extra data or a payload from another build is refused rather than shown.
+pub const TABLET_MAGIC: [u8; 4] = *b"RFT1";
+
+/// The typed state the tablet hands its blockless menu: the scanner cell it read,
+/// the FE left after the paid scan, and the exact reply the block's own command
+/// printed (same price, same text).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TabletState {
+    pub pos: [i32; 3],
+    pub energy: u32,
+    pub reply: String,
+}
+
+/// Encode the tablet's menu state as `magic | pos (3 x i32 LE) | energy (u32 LE) |
+/// reply (UTF-8)`. The game carries at most 32 KiB of menu extra data; a longer
+/// reply is not this mod's and is refused by the caller before it is shown.
+#[must_use]
+pub fn tablet_state_bytes(state: &TabletState) -> Vec<u8> {
+    // A bigger reply than a menu can carry is not a payload at all: the empty
+    // vector is refused by `tablet_state`, so the caller shows no screen.
+    let Ok(length) = u32::try_from(state.reply.len()) else {
+        return Vec::new();
+    };
+    if state.reply.len() > TABLET_MAX_REPLY {
+        return Vec::new();
+    }
+    let mut bytes = Vec::with_capacity(TABLET_HEADER + state.reply.len());
+    bytes.extend_from_slice(&TABLET_MAGIC);
+    for coordinate in state.pos {
+        bytes.extend_from_slice(&coordinate.to_le_bytes());
+    }
+    bytes.extend_from_slice(&state.energy.to_le_bytes());
+    bytes.extend_from_slice(&length.to_le_bytes());
+    bytes.extend_from_slice(state.reply.as_bytes());
+    bytes
+}
+
+/// The bytes before the reply: the magic, three cell coordinates, the FE count
+/// and the reply's length. The length is what makes a truncated payload refuse.
+const TABLET_HEADER: usize = TABLET_MAGIC.len() + 3 * 4 + 4 + 4;
+/// The menu's `extra` holds at most 32 KiB; leave room for the typed header.
+const TABLET_MAX_REPLY: usize = 32 * 1024 - TABLET_HEADER;
+
+/// One little-endian i32 at `at`, or `None` when the payload stops there.
+fn tablet_int(bytes: &[u8], at: usize) -> Option<i32> {
+    Some(i32::from_le_bytes(bytes.get(at..at + 4)?.try_into().ok()?))
+}
+
+/// Read a tablet menu payload written by [`tablet_state_bytes`]. A short payload,
+/// a foreign magic, an impossible reply length or a non-UTF-8 reply is refused as
+/// `None` — the client shows an empty screen rather than a garbled one.
+#[must_use]
+pub fn tablet_state(bytes: &[u8]) -> Option<TabletState> {
+    if bytes.len() < TABLET_HEADER || bytes.get(..TABLET_MAGIC.len())? != TABLET_MAGIC {
+        return None;
+    }
+    let pos = [
+        tablet_int(bytes, 4)?,
+        tablet_int(bytes, 8)?,
+        tablet_int(bytes, 12)?,
+    ];
+    let energy = u32::from_le_bytes(bytes.get(16..20)?.try_into().ok()?);
+    let length = u32::from_le_bytes(bytes.get(20..24)?.try_into().ok()?);
+    let length = usize::try_from(length).ok()?;
+    if length > TABLET_MAX_REPLY || bytes.len() != TABLET_HEADER + length {
+        return None;
+    }
+    let reply = String::from_utf8(bytes.get(TABLET_HEADER..)?.to_vec()).ok()?;
+    Some(TabletState { pos, energy, reply })
+}
+
+/// The item rows of a scan reply, for the tablet menu's slots: the reply's
+/// `id count` pairs before its ` (energy/max FE)` suffix, in reply order, up to
+/// `limit`. A malformed pair is skipped; the count must parse as a positive whole
+/// number. This is the same text `/rftoolsstorage scan` returns, so a row here is
+/// exactly a row the block's own readout named.
+#[must_use]
+pub fn tablet_rows(reply: &str, limit: usize) -> Vec<(String, u32)> {
+    let Some((_, list)) = reply.split_once(": ") else {
+        return Vec::new();
+    };
+    let list = list.rsplit_once(" (").map_or(list, |(rows, _)| rows);
+    let mut rows = Vec::new();
+    for part in list.split(',') {
+        let mut words = part.split_whitespace();
+        let (Some(id), Some(count), None) = (words.next(), words.next(), words.next()) else {
+            continue;
+        };
+        if let Ok(count) = count.parse::<u32>()
+            && count > 0
+            && rows.len() < limit
+        {
+            rows.push((id.to_owned(), count));
+        }
+    }
+    rows
+}
+
+/// A scanner position linked into the tablet's `minecraft:custom_data` as three
+/// ints (`[x, y, z]`). A missing, short or over-long array means "no stored link",
+/// so the tablet falls back to the nearest scanner in reach.
+#[must_use]
+pub fn tablet_linked_pos(values: &[i32]) -> Option<[i32; 3]> {
+    match values {
+        [x, y, z] => Some([*x, *y, *z]),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1713,8 +1947,8 @@ mod tests {
     fn the_scanner_belongs_to_whoever_placed_it() {
         // The stored owner decides: an operator drives any scanner, the placer
         // drives theirs anywhere in the level, nobody else — and a scanner with no
-        // recorded owner (setblock, a piston, a pre-0.2.16 block) keeps the reach
-        // rule, so an unowned machine is not sealed to everyone.
+        // recorded owner (setblock, a piston, a pre-0.2.16 block) denies every
+        // non-operator, reach or not.
         assert!(
             scanner_open(true, Some(7), Some(8), true, 1.0),
             "an operator drives another player's scanner"
@@ -1732,12 +1966,16 @@ mod tests {
             "not from another level either"
         );
         assert!(
-            scanner_open(false, None, Some(8), true, 5.0),
-            "an unowned scanner keeps the reach rule"
+            !scanner_open(false, None, Some(8), true, 5.0),
+            "an ownerless (pre-0.2.16/setblock) scanner denies a non-operator even in reach"
         );
         assert!(
-            !scanner_open(false, None, Some(8), true, 9.0),
-            "and 8 blocks is still the limit"
+            scanner_open(true, None, Some(8), true, 40.0),
+            "an operator still drives an ownerless scanner from anywhere"
+        );
+        assert!(
+            !scanner_open(false, None, None, true, 5.0),
+            "no caller identity never opens an ownerless scanner"
         );
     }
 
@@ -2177,20 +2415,46 @@ mod tests {
         // opens only for a matching item in hand and can present no key to a
         // scanner. Everything else is a cell the walk may use.
         assert!(
-            target_open(true, false),
-            "an allowed, unlocked inventory is a target"
+            target_open(true, false, true),
+            "an allowed, unlocked, authorized inventory is a target"
         );
         assert!(
-            !target_open(true, true),
+            !target_open(true, true, true),
             "a locked container is closed to the scanner"
         );
         assert!(
-            !target_open(false, false),
+            !target_open(false, false, true),
             "a caller who may not act at the cell is refused"
         );
         assert!(
-            !target_open(false, true),
+            !target_open(false, true, true),
             "both refusals at once are no target"
+        );
+        assert!(
+            !target_open(true, false, false),
+            "an out-of-reach non-operator target is refused even when mayUseItemAt passes"
+        );
+        assert!(
+            !target_open(true, true, false),
+            "unauthorized and locked together are no target"
+        );
+    }
+
+    #[test]
+    fn a_request_never_gives_the_out_slots_own_stack_to_the_player() {
+        // The out slot holds 5 stone of the requested kind; the walk pulls 10
+        // more. The player receives exactly the 10 pulled; only the out-slot
+        // fallback carries the slot's own 5 plus the 10.
+        assert_eq!(
+            delivery_counts(10, 5),
+            (10, 15),
+            "player gets pulled only; out slot gets its own plus pulled"
+        );
+        assert_eq!(delivery_counts(10, 0), (10, 10), "an empty out slot");
+        assert_eq!(
+            delivery_counts(0, 5),
+            (0, 5),
+            "nothing pulled, nothing given"
         );
     }
 
@@ -3033,6 +3297,234 @@ mod tests {
             pattern_locked_line(),
             "lock the storage to change the pattern",
             "upstream's ghost cells refuse a place while the storage is unlocked"
+        );
+    }
+
+    #[test]
+    fn storing_a_recipe_overwrites_the_slot_and_keeps_all_nine_cells_in_order() {
+        let planks = plain("minecraft:oak_planks");
+        let sticks = plain("minecraft:stick");
+        let mut cells = vec![None; PATTERN_CELLS];
+        cells[0] = Some(planks.clone());
+        cells[3] = Some(planks.clone());
+        let mut slots: Vec<Option<SavedRecipe>> = vec![None; SAVED_RECIPES];
+        assert!(store_recipe(
+            &mut slots,
+            0,
+            &cells,
+            Some((sticks.clone(), 4))
+        ));
+        let saved = slots[0].as_ref().expect("slot 1 holds the stored recipe");
+        assert_eq!(saved.cells, cells, "the nine cells are copied in order");
+        assert_eq!(saved.result, Some((sticks.clone(), 4)));
+        assert!(
+            slots[1..].iter().all(Option::is_none),
+            "only the named slot changed"
+        );
+
+        let mut other = vec![None; PATTERN_CELLS];
+        other[1] = Some(plain("minecraft:cobblestone"));
+        assert!(store_recipe(
+            &mut slots,
+            0,
+            &other,
+            Some((sticks.clone(), 1))
+        ));
+        let saved = slots[0].as_ref().expect("slot 1 still holds a recipe");
+        assert_eq!(
+            saved.cells, other,
+            "a second store overwrites the same slot"
+        );
+        assert_eq!(saved.result, Some((sticks.clone(), 1)));
+        assert!(!saved.keep_one, "RFCraftingRecipe.keepOne defaults false");
+        assert_eq!(
+            saved.craft_mode, 0,
+            "CraftMode.EXT is the default ordinal 0"
+        );
+
+        assert!(
+            !store_recipe(&mut slots, SAVED_RECIPES, &cells, None),
+            "there are six slots, not more"
+        );
+        assert!(!store_recipe(&mut slots, usize::MAX, &cells, None));
+    }
+
+    #[test]
+    fn selecting_a_saved_recipe_copies_its_cells_and_an_empty_slot_refuses() {
+        let planks = plain("minecraft:oak_planks");
+        let sticks = plain("minecraft:stick");
+        let mut cells = vec![None; PATTERN_CELLS];
+        cells[0] = Some(planks.clone());
+        cells[3] = Some(planks.clone());
+        let mut slots: Vec<Option<SavedRecipe>> = vec![None; SAVED_RECIPES];
+        assert!(store_recipe(&mut slots, 5, &cells, Some((sticks, 4))));
+        let selected = select_recipe(&slots, 5).expect("slot 6 has a saved recipe");
+        assert_eq!(selected, cells, "empty cells are copied too, not truncated");
+        assert_eq!(selected.len(), PATTERN_CELLS);
+        assert_eq!(
+            select_recipe(&slots, 0),
+            None,
+            "an empty slot refuses, leaving the live pattern alone"
+        );
+        assert_eq!(select_recipe(&slots, SAVED_RECIPES), None, "six slots only");
+        assert_eq!(select_recipe(&slots, usize::MAX), None);
+    }
+
+    #[test]
+    fn the_recipes_readout_names_all_six_slots_and_their_results() {
+        let planks = plain("minecraft:oak_planks");
+        let sticks = plain("minecraft:stick");
+        let button = plain("minecraft:oak_button");
+        let mut cells = vec![None; PATTERN_CELLS];
+        cells[0] = Some(planks.clone());
+        cells[3] = Some(planks);
+        let mut other = vec![None; PATTERN_CELLS];
+        other[4] = Some(plain("minecraft:oak_planks"));
+        let mut slots: Vec<Option<SavedRecipe>> = vec![None; SAVED_RECIPES];
+        assert!(store_recipe(
+            &mut slots,
+            0,
+            &cells,
+            Some((sticks.clone(), 4))
+        ));
+        assert!(store_recipe(
+            &mut slots,
+            3,
+            &other,
+            Some((button.clone(), 1))
+        ));
+        assert_eq!(
+            saved_recipes_line(&slots),
+            "saved recipes 1=minecraft:stick x4, 2=empty, 3=empty, 4=minecraft:oak_button x1, 5=empty, 6=empty"
+        );
+        assert_eq!(
+            stored_recipe_line(1, &cells, Some((&sticks, 4))),
+            "saved slot 1: pattern 1=minecraft:oak_planks, 4=minecraft:oak_planks -> minecraft:stick x4"
+        );
+        assert_eq!(
+            loaded_recipe_line(1, &cells, Some((&sticks, 4))),
+            "loaded slot 1: pattern 1=minecraft:oak_planks, 4=minecraft:oak_planks -> minecraft:stick x4"
+        );
+        assert_eq!(no_saved_recipe_line(2), "slot 2 is empty");
+    }
+
+    #[test]
+    fn a_selected_recipe_feeds_the_craft_plan_and_consumes_the_saved_cells() {
+        let planks = plain("minecraft:oak_planks");
+        let sticks = plain("minecraft:stick");
+        let mut cells = vec![None; PATTERN_CELLS];
+        cells[0] = Some(planks.clone());
+        cells[3] = Some(planks.clone());
+        let mut slots: Vec<Option<SavedRecipe>> = vec![None; SAVED_RECIPES];
+        assert!(store_recipe(&mut slots, 1, &cells, Some((sticks, 4))));
+        let selected = select_recipe(&slots, 1).expect("slot 2 has a saved recipe");
+        assert_eq!(selected, cells);
+        let needs = pattern_needs(&selected, 2);
+        assert_eq!(
+            needs,
+            vec![
+                Need {
+                    cell: 1,
+                    kind: planks.clone(),
+                    count: 2
+                },
+                Need {
+                    cell: 4,
+                    kind: planks.clone(),
+                    count: 2
+                },
+            ],
+            "a selected recipe asks one of each saved cell per set"
+        );
+        let player = vec![Held {
+            slot: 5,
+            kind: planks.clone(),
+            count: 1,
+        }];
+        let storage = vec![Held {
+            slot: 0,
+            kind: planks,
+            count: 3,
+        }];
+        assert_eq!(
+            craft_plan(&needs, &[player, storage]),
+            CraftPlan::Ready(vec![
+                Draw {
+                    source: 0,
+                    slot: 5,
+                    count: 1
+                },
+                Draw {
+                    source: 1,
+                    slot: 0,
+                    count: 3
+                },
+            ]),
+            "the saved cells consume the player's plank first, then the storage's three"
+        );
+    }
+
+    #[test]
+    fn a_tablet_round_trips_its_typed_menu_state() {
+        let state = TabletState {
+            pos: [13, 102, -9],
+            energy: 4_900,
+            reply: "rftoolsstorage:storage_scanner: minecraft:stone 64 (4900/50000 FE)".to_owned(),
+        };
+        let bytes = tablet_state_bytes(&state);
+        assert_eq!(&bytes[..4], &TABLET_MAGIC, "the payload is versioned");
+        assert_eq!(tablet_state(&bytes), Some(state));
+    }
+
+    #[test]
+    fn a_truncated_or_foreign_tablet_payload_is_refused() {
+        let state = TabletState {
+            pos: [1, 2, 3],
+            energy: 100,
+            reply: "rftoolsstorage:storage_scanner: minecraft:dirt 32 (100/50000 FE)".to_owned(),
+        };
+        let bytes = tablet_state_bytes(&state);
+        assert_eq!(tablet_state(&[]), None, "an empty payload is not ours");
+        assert_eq!(
+            tablet_state(&bytes[..bytes.len() - 1]),
+            None,
+            "a cut reply is refused"
+        );
+        let mut foreign = bytes.clone();
+        foreign[0] = b'X';
+        assert_eq!(tablet_state(&foreign), None, "a foreign magic is refused");
+    }
+
+    #[test]
+    fn the_tablet_lists_the_scan_replys_kinds_in_menu_slots() {
+        let reply =
+            "rftoolsstorage:storage_scanner: minecraft:stone 64, minecraft:dirt 32 (4900/50000 FE)";
+        assert_eq!(
+            tablet_rows(reply, 9),
+            vec![
+                ("minecraft:stone".to_owned(), 64),
+                ("minecraft:dirt".to_owned(), 32),
+            ]
+        );
+        assert_eq!(
+            tablet_rows(reply, 1).len(),
+            1,
+            "the menu's slot count caps the rows"
+        );
+        assert!(
+            tablet_rows("empty", 9).is_empty(),
+            "an empty scan has no rows"
+        );
+    }
+
+    #[test]
+    fn a_tablet_link_reads_the_three_cell_coordinates() {
+        assert_eq!(tablet_linked_pos(&[13, 102, -9]), Some([13, 102, -9]));
+        assert_eq!(tablet_linked_pos(&[1, 2]), None, "a short link is no link");
+        assert_eq!(
+            tablet_linked_pos(&[1, 2, 3, 4]),
+            None,
+            "a long link is no link"
         );
     }
 }

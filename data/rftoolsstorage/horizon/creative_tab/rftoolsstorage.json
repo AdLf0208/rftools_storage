@@ -4,6 +4,7 @@
   "items": [
     "rftoolsstorage:modular_storage",
     "rftoolsstorage:storage_scanner",
-    "rftoolsstorage:storage_module0"
+    "rftoolsstorage:storage_module0",
+    "rftoolsstorage:tablet_scanner"
   ]
 }
