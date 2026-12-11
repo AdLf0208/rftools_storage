@@ -42,10 +42,10 @@ use crate::runtime::{
     InjectSlot, InsertCharge, Kind, LEVEL_ADMINS, LockPress, PATTERN_CELLS, RequestCharge,
     SAVED_RECIPES, SCANNER_AUTO_SLOT, SCANNER_IN_SLOT, SCANNER_MAX_ENERGY, SCANNER_OUT_SLOT,
     SCANNER_RECEIVE_PER_TICK, SCANNER_RF_PER_INSERT, SCANNER_SLOTS, SLOT_LIMIT, STORAGE_SCANNER,
-    SavedRecipe, Slot, SortingMode, Storage, TARGET_RANGE, card_accepts, carried_slot_in,
-    clamp_radius, contents_line, contents_refused_line, contents_row, craft_failed_line,
-    craft_plan, craft_sets, crafted_line, delivery_counts, empty_pattern_line, export_line,
-    export_route, gave_line, give_amount, give_nothing_line, give_price, inject_plan,
+    SavedRecipe, Slot, SortingMode, Storage, TARGET_RANGE, TabletTarget, card_accepts,
+    carried_slot_in, clamp_radius, contents_line, contents_refused_line, contents_row,
+    craft_failed_line, craft_plan, craft_sets, crafted_line, delivery_counts, empty_pattern_line,
+    export_line, export_route, gave_line, give_amount, give_nothing_line, give_price, inject_plan,
     injectable_at, insert_amount, insert_charge, insert_line, insert_nothing_line,
     insert_partial_line, insert_price, is_modular_storage, is_routable, is_storage_scanner,
     loaded_recipe_line, lock_press, matches_search, may_inspect, merge_counts, missing_line,
@@ -55,7 +55,8 @@ use crate::runtime::{
     request_out_slot_line, request_price, restored_count, routable_line, routing_target,
     saved_recipes_line, scan_line, scan_positions, scanner_open, scanner_radius, search_name,
     search_namespace, select_recipe, selection_line, slot_accepts, sort_found, spend_power, star,
-    store_recipe, stored_recipe_line, tablet_linked_pos, tablet_rows, target_open,
+    store_recipe, stored_recipe_line, tablet_link_line, tablet_linked_pos, tablet_rows,
+    tablet_stale_line, tablet_target, target_open,
 };
 
 /// The block this slice implements, exactly as the content declares it.
@@ -510,16 +511,34 @@ fn tablet_use(host: HostSide<'_>, event: &mut UseItemEvent<'_>) -> Option<Intera
     let source = CommandSource::Player { player, permission };
     // A linked position in the tablet wins; a tablet with none reaches the
     // nearest scanner the caller may drive, exactly as the reach rule does for
-    // `/rftoolsstorage scan <pos>`.
+    // `/rftoolsstorage scan <pos>`. The resolution is `runtime::tablet_target`:
+    // a live link scans its cell from any distance the scanner's own rule
+    // allows, and a stale link — the linked cell no longer holds a scanner —
+    // refuses here, before any scan is priced, with no fallback to the
+    // nearest scanner.
     let linked = tablet_link(event.stack);
-    let at = linked.or_else(|| nearest_scanner(host, player, &source, level));
-    let Some(at) = at else {
+    let linked_is_scanner = linked.is_some_and(|pos| is_scanner(&*host, pos));
+    let nearest = if linked.is_none() {
+        nearest_scanner(host, player, &source, level)
+    } else {
+        None
+    };
+    let Some(target) = tablet_target(linked, linked_is_scanner, nearest) else {
         tablet_tell(host, player, "no scanner network in range");
         return Some(InteractionResult::Fail);
     };
+    let at = match target {
+        TabletTarget::Linked(at) | TabletTarget::Nearest(at) => at,
+        TabletTarget::Stale(at) => {
+            let line = tablet_stale_line(&block_id_at(&*host, at));
+            tablet_tell(host, player, &line);
+            return Some(InteractionResult::Fail);
+        }
+    };
     if !may_touch(host, &source, level, at) {
-        feedback(
+        tablet_tell(
             host,
+            player,
             &format!(
                 "You must be an operator or within {:.0} blocks of the storage.",
                 INSPECT_RANGE
@@ -579,6 +598,55 @@ fn tablet_link(stack: &ItemStack) -> Option<[i32; 3]> {
         return None;
     };
     tablet_linked_pos(xyz)
+}
+
+/// The component patch that links a held tablet to the scanner at `at`: the
+/// inverse of [`tablet_link`], written onto the held `tablet_scanner` stack by
+/// `/rftoolsstorage tablet <pos>`.
+fn tablet_link_patch(at: [i32; 3]) -> Compound {
+    let custom = Tag::compound([(
+        "rftoolsstorage",
+        Tag::compound([("scanner", Tag::IntArray(at.to_vec()))]),
+    )]);
+    Compound::from_iter([(KEY_CUSTOM_DATA.into(), custom)])
+}
+
+/// `/rftoolsstorage tablet <pos>`: link the caller's held `tablet_scanner` to
+/// the scanner at `pos`, writing the cell into its `minecraft:custom_data`
+/// (the shape [`tablet_link`] reads back on the next right click). The
+/// dispatcher's `may_touch` gate at `pos` has already run — for a scanner
+/// that is the owner/operator rule — and a cell that is not a scanner is
+/// refused here, so a link can only go stale by the scanner leaving its cell
+/// afterwards. Holding anything but the tablet refuses without writing.
+fn tablet_link_readout(host: &mut dyn ServerHost, source: &CommandSource, pos: [i32; 3]) -> String {
+    let block = block_id_at(&*host, pos);
+    if !is_storage_scanner(&block) {
+        return format!("{block}: not a storage scanner");
+    }
+    let refusal = format!("{block}: hold a {TABLET} to link it");
+    let CommandSource::Player { player, .. } = source else {
+        return refusal;
+    };
+    let player = *player;
+    let Some(held) = held_stack(&*host, player) else {
+        return refusal;
+    };
+    if held.item().id(&*host) != TABLET {
+        return refusal;
+    }
+    let Some(slot) = player.selected_slot(host) else {
+        return format!("{block}: the tablet could not be linked");
+    };
+    let mut linked = held.clone();
+    let patch = tablet_link_patch(pos);
+    if linked.apply_components(&patch).is_err()
+        || player
+            .set_inventory_slot(host, u32::try_from(slot).unwrap_or(u32::MAX), Some(linked))
+            .is_err()
+    {
+        return format!("{block}: the tablet could not be linked");
+    }
+    tablet_link_line(&block, pos)
 }
 
 /// The nearest scanner within the reach rule that the caller may drive. The
@@ -3553,6 +3621,9 @@ pub(crate) fn on_register_commands(event: &mut RegisterCommandsEvent<'_>) {
     event.commands.push(Command::new(
         "rftoolsstorage load <pos:block_pos> <slot:integer>",
     ));
+    event
+        .commands
+        .push(Command::new("rftoolsstorage tablet <pos:block_pos>"));
 }
 
 /// The `/rftoolsstorage` commands' bodies (`run_mod_command`).
@@ -3572,7 +3643,7 @@ pub(crate) fn on_run_mod_command(
     let Some(CommandArgumentValue::BlockPos(pos)) = event.command.argument("pos") else {
         feedback(
             host,
-            "usage: /rftoolsstorage info|lock|scan|contents|radius|sort|routable|export|select|request|give|insert|grid|craft|recipes|save|load <x> <y> <z> …",
+            "usage: /rftoolsstorage info|lock|scan|contents|radius|sort|routable|export|select|request|give|insert|grid|craft|recipes|save|load|tablet <x> <y> <z> …",
         );
         return Flow::Cancel;
     };
@@ -3818,6 +3889,7 @@ pub(crate) fn on_run_mod_command(
                 load_recipe_readout(host, pos, user_slot)
             }
         }
+        "tablet" => tablet_link_readout(host, event.source, pos),
         "radius" => {
             let Some(CommandArgumentValue::Integer(wanted)) = event.command.argument("radius")
             else {
@@ -3997,6 +4069,30 @@ mod tests {
         assert!(carried_payload(&plain, BE_TYPE).is_none());
         let emptied = Compound::from_iter([(KEY_CARRIED.into(), Tag::List(Vec::new()))]);
         assert!(carried_payload(&emptied, BE_TYPE).is_none());
+    }
+
+    #[test]
+    fn the_tablet_link_patch_writes_the_custom_data_the_reader_reads() {
+        // The write side of the link `/rftoolsstorage tablet <pos>` stores on
+        // the held tablet: `minecraft:custom_data` → `rftoolsstorage` →
+        // `scanner = [x, y, z]`, exactly the chain `tablet_link` reads back
+        // through `tablet_linked_pos`.
+        let at = [13, 102, -9];
+        let patch = tablet_link_patch(at);
+        let Some(Tag::Compound(custom)) = field(Some(&patch), KEY_CUSTOM_DATA) else {
+            panic!("the patch carries no {KEY_CUSTOM_DATA}");
+        };
+        let Some(Tag::Compound(rfs)) = field(Some(custom), "rftoolsstorage") else {
+            panic!("the custom data carries no rftoolsstorage compound");
+        };
+        let Some(Tag::IntArray(xyz)) = field(Some(rfs), "scanner") else {
+            panic!("the link carries no scanner int array");
+        };
+        assert_eq!(
+            tablet_linked_pos(xyz),
+            Some(at),
+            "the written link reads back as the linked cell"
+        );
     }
 
     #[test]

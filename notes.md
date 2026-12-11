@@ -13,7 +13,7 @@ differences, are in [`FINDINGS.md`](FINDINGS.md).
 publishing (ARCHITECTURE.md §8); the port carries the upstream MIT notice in
 [`LICENSE`](LICENSE) and its provenance in [`LICENSE-NOTICE.md`](LICENSE-NOTICE.md).
 
-**Format: the SDK package (2026-11-18), version 0.2.19.** One flat `.hmod` —
+**Format: the SDK package (2026-11-18), version 0.2.20.** One flat `.hmod` —
 `horizon-mod.toml` + `Cargo.toml` + `src/` + `assets/` + `data/` — built by the
 launcher against SDK nightly **`11cd4438f756aa5ed1fb90802dfde0cf7a9e38be`** with
 horizon-mixins **`e59da9094f0c2fdda6c627fe9eff22dec6a906f0`** (see
@@ -35,7 +35,8 @@ horizon-mixins **`e59da9094f0c2fdda6c627fe9eff22dec6a906f0`** (see
 [`## Slice 16`](#slice-16--the-access-fix-authorization-on-the-scanned-inventories-version-0216),
 [`## Slice 17`](#slice-17--the-six-saved-recipes-version-0217),
 [`## Slice 18`](#slice-18--the-handheld-tablet-version-0218),
-[`## Slice 19`](#slice-19--the-ownerless-and-target-authorization-fix-version-0219)).
+[`## Slice 19`](#slice-19--the-ownerless-and-target-authorization-fix-version-0219),
+[`## Slice 20`](#slice-20--the-tablets-linked-block-readback-version-0220)).
 The retired `.hnmod` container pinned Horizon `1d63e0a5…` / mixins `5a64af93…`;
 `src/runtime.rs` was byte-identical to the retired
 `mixins/rftoolsstorage/runtime.rs` until the 2026-11-18 review fixes gave it the
@@ -94,6 +95,11 @@ and slice 17 adds the **six saved recipes** of the crafting grid's side panel as
 block's `recipes` key, read and written by `/rftoolsstorage recipes|save|load` (the
 visual ghost panel stays out — see
 [`## Slice 17`](#slice-17--the-six-saved-recipes-version-0217)).
+Slice 20 adds the **tablet's linked-block readback**: `/rftoolsstorage
+tablet <pos>` writes the link into the held tablet's `custom_data`, a right
+click far from the scanner scans the linked cell for one `rfPerRequest`, and
+a stale link (the linked scanner gone) refuses with no scan and no fallback
+(see [`## Slice 20`](#slice-20--the-tablets-linked-block-readback-version-0220)).
 The gap list below is the rest of the mod.
 
 ## Class + tier and the approach
@@ -287,7 +293,9 @@ None. The two candidates were checked and left alone, on purpose:
   remote storage block.
 - The type modules (`generic`/`oredict`), the filter module, the dump module and the
   storage control module. The **tablet's remote scan screen** is slice 18 (the item opens
-  a real menu with the paid scan reply in its title and rows); what stays out is its own
+  a real menu with the paid scan reply in its title and rows) and its **linked-block
+  readback** is slice 20 (`/rftoolsstorage tablet <pos>` writes the link; a far right
+  click scans the linked cell once, a stale link refuses); what stays out is its own
   GUI list, its `IItemCycler` hotbar list and menu-slot clicks. (The **crafting grid** is slice 15: its
   nine-cell pattern, its readback and the four craft buttons are carried as `grid`
   and `craft`; what stays out is the jar's **six saved recipes** —
@@ -318,8 +326,8 @@ retired helper files and their mapping are in
 | `register` → `Registrar` | declares the block-entity type `rftoolsstorage:storage_block_entity` over the block, attaches its `BlockEntityPart`, declares the menu's `MenuPart`, and declares the block's container (100 slots, every face, inputs and outputs) with its menu; **also** the scanner's type `rftoolsstorage:storage_scanner_block_entity` with its Part and `block_energy` (50,000 FE, 500 a move, no external drain) |
 | `BlockEntityPart::block_entity` | gives `rftoolsstorage:modular_storage` a block entity with empty saved data (the module tier and the lock live in its compound; `Items` are the container's), and `rftoolsstorage:storage_scanner` one whose compound holds `energy`, `radius`, the list's `sortMode` and the `routable` star list (slice 12: one `{c: [I; x, y, z]}` compound a starred cell, upstream's shape; the key is absent until the first star); the storage's compound also carries the crafting pattern under `grid` (slice 15: nine stacks, cell 1 the top left, the output not saved) |
 | `right_click_block` (cancel) | install / insert / seal / withdraw, and the action-bar readout |
-| `register_commands` | `/rftoolsstorage info <pos>`, `lock <pos>`, `scan <pos> [query]`, `contents <pos> <target>` and `contents <pos> all` (two usages: a row's cell, and the list's "All routable" line as a literal), `radius <pos> <radius>`, `sort <pos> <mode>`, `routable <pos> <target> <on\|off>` (`block_pos`, `block_pos`, `word`), `export <pos> <current\|first>` (`block_pos`, `word`), `select <pos> <target>` (`block_pos`, `block_pos`), `request <pos> <item> [<count>]` (`block_pos`, `item`, `integer`), `give <pos> <item> [single]` (`block_pos`, `item`, `word`) `insert <pos> <item> [<count>]` (`block_pos`, `item`, `integer`), `grid <pos>` / `grid <pos> clear` / `grid <pos> <cell> <item>` (three usages: the readback, the literal `clear`, and `integer` + `item`) and `craft <pos> <1\|4\|8\|stack>` (`block_pos`, `word`) |
-| `run_mod_command` | their answers (the scan costs `rfPerRequest`; its optional `query` is the GUI list's search box — every word a case-insensitive name contains or `@modid` a namespace prefix, `getMatcher`; the radius is the GUI slider's 1..20; the request prices an explicit count at a tenth of `rfPerRequest`, checks the out slot and the buffer, pulls from the scanned inventories and gives the stack to the player, or leaves it in the out slot when there is no player; the give prices one item or a stack at the whole `rfPerRequest`, has **no** out slot, and pulls straight into the player in one transaction; the insert pushes the player's stack out, pricing the walk at one `rfPerInsert` and charging it **only when the stack emptied**; `routable` is the GUI's per-inventory star, saved under upstream's `routable` key — it starts empty, and only a starred cell is routed into; `contents` is the list's row contents view, `getInventoryForBlock`'s single-row branch for a cell and its `(-1, -1, -1)` "All routable" branch for `all` — the starred rows — over the saved sort, and **free**: a listing is not a request, so it never reads or spends the buffer; `grid` is the jar's ghost crafting pattern, saved under upstream's `grid` key and read back with the result `LevelRef::recipe_for` makes of it, its cells only writable while locked; `craft` is `StorageCraftingTools.craftItems` — the batch's count maths, the engine's recipe match, the player's inventory then the locked storage as sources (`InventoriesItemSource`'s order), every take and the give in one transaction, and a short cell refusing the whole batch with what is missing) |
+| `register_commands` | `/rftoolsstorage info <pos>`, `lock <pos>`, `scan <pos> [query]`, `contents <pos> <target>` and `contents <pos> all` (two usages: a row's cell, and the list's "All routable" line as a literal), `radius <pos> <radius>`, `sort <pos> <mode>`, `routable <pos> <target> <on\|off>` (`block_pos`, `block_pos`, `word`), `export <pos> <current\|first>` (`block_pos`, `word`), `select <pos> <target>` (`block_pos`, `block_pos`), `request <pos> <item> [<count>]` (`block_pos`, `item`, `integer`), `give <pos> <item> [single]` (`block_pos`, `item`, `word`) `insert <pos> <item> [<count>]` (`block_pos`, `item`, `integer`), `grid <pos>` / `grid <pos> clear` / `grid <pos> <cell> <item>` (three usages: the readback, the literal `clear`, and `integer` + `item`) and `craft <pos> <1\|4\|8\|stack>` (`block_pos`, `word`), `tablet <pos>` (`block_pos`) |
+| `run_mod_command` | their answers (the scan costs `rfPerRequest`; its optional `query` is the GUI list's search box — every word a case-insensitive name contains or `@modid` a namespace prefix, `getMatcher`; the radius is the GUI slider's 1..20; the request prices an explicit count at a tenth of `rfPerRequest`, checks the out slot and the buffer, pulls from the scanned inventories and gives the stack to the player, or leaves it in the out slot when there is no player; the give prices one item or a stack at the whole `rfPerRequest`, has **no** out slot, and pulls straight into the player in one transaction; the insert pushes the player's stack out, pricing the walk at one `rfPerInsert` and charging it **only when the stack emptied**; `routable` is the GUI's per-inventory star, saved under upstream's `routable` key — it starts empty, and only a starred cell is routed into; `contents` is the list's row contents view, `getInventoryForBlock`'s single-row branch for a cell and its `(-1, -1, -1)` "All routable" branch for `all` — the starred rows — over the saved sort, and **free**: a listing is not a request, so it never reads or spends the buffer; `grid` is the jar's ghost crafting pattern, saved under upstream's `grid` key and read back with the result `LevelRef::recipe_for` makes of it, its cells only writable while locked; `craft` is `StorageCraftingTools.craftItems` — the batch's count maths, the engine's recipe match, the player's inventory then the locked storage as sources (`InventoriesItemSource`'s order), every take and the give in one transaction, and a short cell refusing the whole batch with what is missing; `tablet` writes the scanner cell into the held tablet's `minecraft:custom_data` (`rftoolsstorage.scanner`, the shape `tablet_link` reads) after the dispatcher's `may_touch` gate at that cell, refusing a non-scanner cell or a held non-tablet) |
 | `block_entity_ticks` / `block_entity_tick` (BlockEntityPart) | the scanner ticks: the GUI input, then the automation input, each an `rfPerInsert` attempt into the **starred** scanned inventories (slice 6; the star filter is slice 12; the GUI slot's **export choice** is slice 13 — `current` sends it only into the selected inventory and does not fall through, `first` is the walk) |
 | `Registrar::block_container` | the scanner's three slots (`SLOT_IN` 0, `SLOT_OUT` 1, `SLOT_IN_AUTO` 2): automation inserts into the auto slot only, every slot extractable, no menu |
 | `screen` / `screen_draw` / `screen_click` (BlockEntityPart, API 19/20) | the menu's 366 x 210 layout, the title, the inventory label and the padlock; a press on the padlock's rectangle answers button 0 |
@@ -3405,13 +3413,176 @@ candidate is the **tablet hotbar cycle** (`IItemCycler.cycle`) as a command
 over the item's `custom_data` slot list, proved by a slot switch changing
 which scan reply is shown.
 
+## Slice 20 — the tablet's linked-block readback (version 0.2.20)
+
+This slice closes slice 19's `### Next slice`: *"write a link
+(`tablet_linked_pos` already tested), right-click far from the scanner,
+assert one `rfPerRequest` scan reaches the linked cell via parsed menu
+title/buffer, stale link refuses."* Each piece was re-verified against the
+current tree first:
+
+| Piece | Verdict (pre-slice) | Evidence |
+|---|---|---|
+| link **read** | live | `support.rs` `tablet_link` (`minecraft:custom_data` → `rftoolsstorage.scanner` int array → `runtime::tablet_linked_pos`, unit-tested since slice 18) |
+| link **write** | **missing** — no surface wrote the component; slice 18 deviation 21 recorded "no in-game leg writes the component" | grep: `KEY_CUSTOM_DATA` read only at `tablet_link`; no command wrote a held stack's components |
+| far linked **routing** | live for owner/operator | `tablet_use` preferred the linked cell over `nearest_scanner`, and `scanner_open` ignores distance, so an owner/operator reaches the linked scanner from anywhere; a **stale** link fell through `may_touch`'s non-scanner `may_inspect` branch (its refusal went to `feedback`, silent outside a command — slice 18 trap 1) and only then reached `scan_readout`'s "not a storage scanner" |
+| **stale** definition | implicit | cell no longer holds `rftoolsstorage:storage_scanner` — `scan_readout` refused it before spending, but as a fall-through, with the wrong gate in front of it for a non-operator |
+| authorization composition | live, slice 19 | linked path: `may_touch` → `scanner_open` (owner same level, or operator; ownerless operator-only; distance ignored) gates the **scanner**, then `scan_readout` → `scan_found` applies per-cell `target_open` (`mayUseItemAt` + operator-or-within-`TARGET_RANGE` **of the cell** + no vanilla lock) inside the linked scanner's box. The link bypasses neither. |
+
+### The fix
+
+1. **The link write surface** (`/rftoolsstorage tablet <pos>`,
+   `support::tablet_link_readout`): the dispatcher's `may_touch` gate at
+   `pos` runs first (for a scanner, the owner/operator rule), then the held
+   stack must be a `tablet_scanner`, and the scanner cell is written into its
+   `minecraft:custom_data` as `rftoolsstorage.scanner = [x, y, z]` (the exact
+   chain `tablet_link` already read) via `ItemStack::apply_components` +
+   `PlayerRef::set_inventory_slot`. A non-scanner cell answers
+   `{block}: not a storage scanner`; holding anything else answers
+   `{block}: hold a rftoolsstorage:tablet_scanner to link it`; neither writes.
+2. **The resolution is a pure rule** (`runtime::tablet_target`): a present
+   link always wins over the nearest scanner — `Linked` when its cell still
+   holds a scanner, `Stale` when it does not — and only an absent link falls
+   back to `Nearest`. `tablet_use` computes the nearest scanner only when
+   there is no link at all.
+3. **A stale link refuses before any scan** (`runtime::tablet_stale_line`):
+   the cell's current block id answers `{block}: not a storage scanner`
+   through `PlayerRef::tell`, no `scan_readout` call runs, no FE is priced
+   or spent, no screen opens, and there is no fallback. The `may_touch`
+   refusal on the same path now also goes through `tablet_tell`, so a player
+   actually sees it (it previously used the command-only `feedback` channel
+   from an item use, which slice 18 trap 1 measured as silent).
+4. **Slice 19 composes unchanged on the linked path**: `scanner_open` gates
+   the linked scanner (owner/operator, distance to the scanner ignored —
+   that is what makes the tablet remote), and every cell inside the linked
+   box still passes `target_open` in `scan_found`: a non-operator standing
+   far from a cell in the linked box does not get that cell listed (the scan
+   still pays its one `rfPerRequest`), and a locked cell is refused whatever
+   the link. An operator caller — the harness's only player — is authorized
+   for every cell, so the far leg proves routing, not the range rule; the
+   range/lock refusals are unit-proved (`target_open`,
+   `a_locked_cell_in_the_linked_box_stays_refused`) and stay legged in game
+   by slice 16/19's locked-cell phases.
+
+### Deviation this slice adds
+
+24. **Linking is a command over the held tablet's `custom_data`, and a link
+    goes stale only by the scanner leaving its cell.** Upstream links tablets
+    through its own GUI list (`TabletItem` link items and a chosen remote);
+    this port's surfaces for GUI controls are commands (every scanner slice
+    since 5), so `/rftoolsstorage tablet <pos>` is the write surface and the
+    held tablet's one `rftoolsstorage.scanner` cell is deviation 21's single
+    link, now writable. The write refuses a non-scanner cell, so a stale
+    link cannot be written directly — it arises when the linked scanner is
+    broken or moved, which is the stale case a player actually hits. Nothing
+    upstream-shaped changes: the scan, its price and its refusal lines are
+    slice 18/19's.
+
+**Changelog (0.2.20).** New `/rftoolsstorage tablet <pos>` command linking the
+held tablet_scanner to a scanner (written into its custom_data, refused for a
+non-scanner cell or a held non-tablet); a tablet right click now resolves via
+`tablet_target`, so a live link scans its cell from far for one rfPerRequest
+and a stale link refuses with no scan, no fallback and no screen; the linked
+path keeps slice 19's scanner and per-cell authorization unchanged.
+
+### Red → green
+
+Five runtime rules and one glue shape were written first and stubbed to the
+pre-slice behaviour (`tablet_target` resolving a stale link as `Linked`,
+empty/stub reply lines, an empty link patch) and the suite run **before**
+implementing them (`ports/_shared/evidence/rftoolsstorage/tabletlink-11cd443/slice20-red.log`):
+`78 passed; 3 failed`, `TEST_EXIT:101` — the stale-link, link-line and
+link-patch tests. Green: **81 passed** (75 + 5 runtime + 1 glue),
+`CLIPPY_EXIT:0`, `FMT_EXIT:0`.
+
+### In game (`ports/_shared/evidence/rftoolsstorage-e2e/`)
+
+| Leg | Log | Verdict |
+|---|---|---|
+| default, the launcher-built 0.2.20 package | `e2e-tabletlink.log` | **PASS** + `EXIT:0` |
+| control (the same Nightly without the package) | `e2e-tabletlink-control.log` | **FAIL** + `EXIT:1` |
+| `SELFTEST=tabletlink` (also `TABLET_LINK_SELFTEST=1`) | `e2e-tabletlink-selftest.log` | **FAIL** + `EXIT:1` |
+
+The new legs assert, parsed: the write refusals (`minecraft:chest: not a
+storage scanner` for a chest cell; `hold a rftoolsstorage:tablet_scanner to
+link it` with stone held); the write answer (`tablet linked to <x> <y> <z>`);
+then, teleported 30 blocks from the scanner — the position where slice 18's
+unlinked tablet refused with `no scanner network in range` — the linked
+tablet scans the **linked** cell once:
+
+```
+tabletlink menu title: rftoolsstorage:storage_scanner: minecraft:stone 64 (4900/50000 FE)
+tabletlink menu rows: minecraft:stone x64
+tabletlink scan buffer: 5000 -> 4900
+```
+
+(title and rows parsed, buffer drops exactly 100); and after the linked
+scanner is broken to stone, the
+same far right click answers `minecraft:stone: not a storage scanner`
+(parsed from chat) with `screen: playing` — no scan is priced (the `Stale`
+arm returns before `scan_readout`) and no fallback scanner is read. The
+inverted selftest asserts the far linked scan saw dirt 32 and charged
+nothing. All earlier phases pass in the same run. The stale leg's no-charge
+half is structural (no `scan_readout` call on that arm) plus the parsed
+refusal and closed screen: the broken scanner's buffer no longer exists to
+read back.
+
+### Coverage (the families this slice changes)
+
+| Family | State |
+|---|---|
+| link write on the held tablet (`custom_data` shape, parsed answer) | **tested** — write answer + the far scan reading that same stack back (`e2e-tabletlink.log`); shape unit-tested (`the_tablet_link_patch_writes_the_custom_data_the_reader_reads`) |
+| link write refusals (non-scanner cell, held non-tablet) | **tested in game** — both parsed refusals in `e2e-tabletlink.log` |
+| far right click scans the linked cell exactly once (one `rfPerRequest`) | **tested** — parsed title/rows, buffer 5000 -> 4900; the same position refused an unlinked tablet in slice 18's leg |
+| stale link refuses, no scan, no fallback, no screen | **tested (unit + in game)** — `tablet_target`/`tablet_stale_line` tests; parsed `minecraft:stone: not a storage scanner` + `screen: playing` in game; no-charge by construction (arm returns before `scan_readout`) |
+| unlinked tablet still falls back to the nearest scanner in reach | **tested** — slice 18 legs unchanged in the same run; `an_unlinked_tablet_uses_the_nearest_scanner_in_reach` |
+| slice 19 authorization on the linked path (scanner owner/operator; per-cell operator-or-in-reach + lock) | **tested (unit + in game)** — `a_locked_cell_in_the_linked_box_stays_refused`, `target_open`/`scanner_open` suites; locked-cell game legs from slices 16/19 pass in the same run |
+| the tablet's hotbar cycle (`IItemCycler.cycle`) | **not ported** — next slice (below) |
+| the tablet's own GUI list / menu-slot clicks | **not ported** — unchanged from slice 18 (fixed slot layout; headless harness cannot click) |
+
+### Next slice
+
+The **tablet hotbar cycle** (`IItemCycler.cycle`, slice 18's deferred
+candidate): carry the tablet's link list as a command over the item's
+`custom_data` (one `rftoolsstorage.scanner` cell today; the cycle walks a
+saved list of cells), proved in game by linking two scanners, cycling the
+held tablet, and asserting the far right click's parsed menu title/buffer
+switches from the first linked scanner's scan to the second's — a slot
+switch changing which `rfPerRequest` scan is shown, not just a command
+answering. The scanner GUI's compact/cycle/visible-size controls and the
+tablet's own list widget stay `not ported` (no list widget at this pin).
+
 ## Verification
 
-Skills: superpowers/using-superpowers, brainstorming, writing-plans, test-driven-development, systematic-debugging, verification-before-completion; BeautifulRust/rust-best-practices, rust-review
+Skills: superpowers/using-superpowers, writing-plans, test-driven-development, systematic-debugging, verification-before-completion; BeautifulRust/rust-best-practices
 
 Full evidence in [`VALIDATION.md`](VALIDATION.md); the e2e logs are in
 `ports/_shared/evidence/rftoolsstorage-e2e/` (the game legs) and
 `ports/_shared/evidence/rftoolsstorage/` (the ladder, package and fits).
+
+**0.2.20 — the tablet's linked-block readback (2026-12-12, pin `11cd443`)**
+
+| Step | Command | Result |
+|---|---|---|
+| Red proof (rules) | `cargo test` with `tablet_target`/`tablet_stale_line`/`tablet_link_line`/the link patch stubbed to the pre-slice behaviour | **FAILED. 78 passed; 3 failed**, `TEST_EXIT:101` (`tabletlink-11cd443/slice20-red.log`) |
+| Runtime + glue tests | `cargo test` (slot, remote) | **81 passed**, 0 failed (`slice20-test.log`, `sdk-test.log`) |
+| Lints | `cargo clippy --all-targets -- -D warnings` (slot, remote) | `CLIPPY_EXIT:0`, 0 warnings (`slice20-clippy.log`) |
+| Formatting | `rustfmt --edition 2024 --check src/{lib,support,runtime}.rs` | `FMT_EXIT:0` |
+| SDK gate | `cargo horizon-mod check` (`BUILD_LOCAL=1`) | `TREE_CHECK_EXIT:0` — *"uses 598 items of the API … Made for 11cd443."* (`slice20-tree-check.log`) |
+| Package | `rm -f Cargo.lock && cargo horizon-mod build`, twice in one slot run | **131,532 B**, SHA-256 `106ad5bff9588967fc97208fe0de8253a91bf82ef7e9fb4ad8c1845037ad1d14`, **`cmp`-identical** (`slice20-build.log`); README and manifest edited before the build, gate says `package matches the tree` |
+| Package check | `cargo horizon-mod check rftoolsstorage.hmod` | `rftoolsstorage 0.2.20 (native-mod, format native-1/11cd443…/e59da90…, for 26.3)`, **131,532 bytes**, `106ad5bf…d14`, `FILE_CHECK_EXIT:0` (`slice20-check.log`) |
+| Entries | `unzip -l rftoolsstorage.hmod` | **71 files**, no `Cargo.lock` |
+| fits, the pin | `cargo horizon-mod fits … --build 11cd4438…38be` | `11cd443  made for`, `FITS_PIN_EXIT:0` |
+| fits, another build | `cargo horizon-mod fits … --build 0b14f8ac…ca4` | `FITS_OTHER_EXIT:1` — 7 items removed at that build; correctly refused |
+| launcher build | `BUILD_LOCAL=1 ports/tools/launcher-game.sh build rftoolsstorage` | `Compiling rftoolsstorage (1 of 1)`, tag `native-11cd443-22724e810f92`, `LAUNCHER_BUILD_EXIT:0` (`slice20-launcher-build.log`; first attempt exit 10 on a concurrent native build's lock, retry green) |
+| in game | `build-slot.sh e2e … -- bash tools/e2e.sh` (`CONTROL_GAME=`, `BUILD_LOCAL=1`) | **PASS** + `EXIT:0` (`rftoolsstorage-e2e/e2e-tabletlink.log`) — write refusals/answer parsed, far linked scan buffer 5000 -> 4900, stale refusal with `screen: playing` |
+| control | the same leg on the Nightly without the package | **FAIL** + `EXIT:1` (`{"error":"unknown item rftoolsstorage:storage_scanner"}`) |
+| selftest | `SELFTEST=tabletlink` (asserts the far linked scan saw dirt 32 and charged nothing) | **FAIL** + `EXIT:1` — *"the far linked tablet named '… minecraft:stone 64 (4900/50000 FE)' and charged 100 FE …"* |
+| e2e gate | `check-e2e-logs.py rftoolsstorage-e2e --strict` | `logs=69 ok=69 missing-exit=0 bad-exit=0`, exit 0 |
+| slice gate | `check-slice.py rftoolsstorage --strict` | `ok rftoolsstorage: pin, ladder, both verdicts, notes`, exit 0 |
+| package gate | `verify-sdk-package.py rftoolsstorage` | `1/1 package(s) verified`, exit 0 (`package matches the tree`, `81 passed`, R9) |
+| recipe types | `check-recipe-types.py rftoolsstorage` | `rftoolsstorage: ok`, exit 0 |
+| skills gate | `check-skills.py --notes ports/rftoolsstorage --strict` | PASS |
 
 **0.2.19 — the ownerless and target authorization fix (2026-12-11, pin `11cd443`)**
 

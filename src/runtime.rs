@@ -1694,6 +1694,57 @@ pub fn tablet_linked_pos(values: &[i32]) -> Option<[i32; 3]> {
     }
 }
 
+/// Which scanner a tablet right click scans: the cell linked into the item, or
+/// the nearest scanner in reach when the item carries no link. A stored link
+/// whose cell no longer holds a storage scanner is **stale**: it resolves to
+/// [`TabletTarget::Stale`], so the caller refuses it with no scan and no
+/// fallback to the nearest scanner — falling back would silently read a
+/// different machine than the one the tablet was linked to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TabletTarget {
+    /// The cell linked into the tablet; it holds a storage scanner. Distance
+    /// from the caller does not refuse it here: [`scanner_open`] (owner or
+    /// operator) gates the scanner, and [`target_open`] gates its cells.
+    Linked([i32; 3]),
+    /// No stored link: the nearest scanner in reach the caller may drive.
+    Nearest([i32; 3]),
+    /// The linked cell holds no storage scanner any more (broken, moved or
+    /// never was one). Refused before any scan is priced or taken.
+    Stale([i32; 3]),
+}
+
+/// Resolve a tablet right click's scanner from its stored link and the nearest
+/// scanner in reach. `linked_is_scanner` is the glue's answer for the linked
+/// cell; it is ignored when there is no link. A present link always wins over
+/// the nearest scanner — live or stale — because the link is the player's
+/// recorded choice; only an absent link falls back.
+#[must_use]
+pub fn tablet_target(
+    linked: Option<[i32; 3]>,
+    linked_is_scanner: bool,
+    nearest: Option<[i32; 3]>,
+) -> Option<TabletTarget> {
+    match linked {
+        Some(pos) if linked_is_scanner => Some(TabletTarget::Linked(pos)),
+        Some(pos) => Some(TabletTarget::Stale(pos)),
+        None => nearest.map(TabletTarget::Nearest),
+    }
+}
+
+/// The refusal a stale tablet link answers: the same line
+/// `/rftoolsstorage scan` gives a block that is not a scanner, so the linked
+/// cell's own block id names what stands there now.
+#[must_use]
+pub fn tablet_stale_line(block: &str) -> String {
+    format!("{block}: not a storage scanner")
+}
+
+/// The answer a successful `/rftoolsstorage tablet <pos>` link write gives.
+#[must_use]
+pub fn tablet_link_line(block: &str, at: [i32; 3]) -> String {
+    format!("{block}: tablet linked to {} {} {}", at[0], at[1], at[2])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3525,6 +3576,92 @@ mod tests {
             tablet_linked_pos(&[1, 2, 3, 4]),
             None,
             "a long link is no link"
+        );
+    }
+
+    #[test]
+    fn a_linked_tablet_scan_reaches_the_linked_cell_from_far() {
+        // The tablet is a remote screen: a live link wins over the nearest
+        // scanner in reach, and with no scanner in reach at all (the caller
+        // standing far from the linked scanner) the linked cell is still the
+        // target. Distance to the *scanner* refuses nothing here;
+        // `scanner_open` gates who may drive it and `target_open` its cells.
+        let linked = [13, 102, -9];
+        let nearest = [1, 101, 1];
+        assert_eq!(
+            tablet_target(Some(linked), true, Some(nearest)),
+            Some(TabletTarget::Linked(linked)),
+            "a live link beats the nearest scanner in reach"
+        );
+        assert_eq!(
+            tablet_target(Some(linked), true, None),
+            Some(TabletTarget::Linked(linked)),
+            "a live link scans from far, with nothing in reach"
+        );
+    }
+
+    #[test]
+    fn a_stale_tablet_link_refuses_with_no_scan_and_no_fallback() {
+        // The linked cell no longer holds a scanner (it was broken or moved):
+        // the resolution is Stale, never the nearest scanner — reading a
+        // different machine than the linked one would be a silent wrong
+        // answer, and the refusal happens before any scan is priced.
+        let stale = [13, 102, -9];
+        let nearest = [1, 101, 1];
+        assert_eq!(
+            tablet_target(Some(stale), false, Some(nearest)),
+            Some(TabletTarget::Stale(stale)),
+            "a stale link refuses instead of falling back to the nearest scanner"
+        );
+        assert_eq!(
+            tablet_stale_line("minecraft:stone"),
+            "minecraft:stone: not a storage scanner",
+            "the stale refusal names the block that stands there now"
+        );
+    }
+
+    #[test]
+    fn an_unlinked_tablet_uses_the_nearest_scanner_in_reach() {
+        let nearest = [1, 101, 1];
+        assert_eq!(
+            tablet_target(None, false, Some(nearest)),
+            Some(TabletTarget::Nearest(nearest)),
+            "no link falls back to the nearest scanner in reach"
+        );
+        assert_eq!(
+            tablet_target(None, false, None),
+            None,
+            "no link and nothing in reach refuses"
+        );
+    }
+
+    #[test]
+    fn a_locked_cell_in_the_linked_box_stays_refused() {
+        // The linked path composes with slice 19, it does not bypass it: the
+        // linked scan still runs `scan_found`'s per-cell `target_open`, so a
+        // locked cell in the linked scanner's box is refused even when the
+        // caller may act there and is authorized.
+        assert_eq!(
+            tablet_target(Some([13, 102, -9]), true, None),
+            Some(TabletTarget::Linked([13, 102, -9])),
+            "the linked cell resolves"
+        );
+        assert!(
+            !target_open(true, true, true),
+            "a locked cell in the linked scanner's box stays refused"
+        );
+        assert!(
+            target_open(true, false, true),
+            "an unlocked, authorized cell is still scanned"
+        );
+    }
+
+    #[test]
+    fn a_tablet_link_write_names_the_cell_it_linked() {
+        assert_eq!(
+            tablet_link_line(STORAGE_SCANNER, [13, 102, -9]),
+            "rftoolsstorage:storage_scanner: tablet linked to 13 102 -9",
+            "the write answer names the linked cell's coordinates"
         );
     }
 }

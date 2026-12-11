@@ -74,7 +74,10 @@ same reply and the same `no power` refusal. It then opens a blockless mod menu
 (`PlayerRef::open_mod_menu`, the pin's item-keyed screen surface) whose title is
 that reply and whose nine slots show its item rows; the typed menu `extra` carries
 the scanner cell, the FE left and the reply. With no scanner in reach the tablet
-refuses instead of opening an empty screen. Menu-slot clicks (request/give for a
+refuses instead of opening an empty screen. `/rftoolsstorage tablet <x> <y> <z>`
+links the held tablet to that scanner, so a right click scans the linked cell
+even from far away; a link whose scanner has gone refuses instead of falling
+back to another scanner. Menu-slot clicks (request/give for a
 row) are not wired — the headless harness cannot click slots and the commands
 already carry those paths.
 
