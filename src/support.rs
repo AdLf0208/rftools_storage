@@ -19,7 +19,7 @@
 //! them back (`StorageItem`). A break the port cannot carry (creative, a refused
 //! tool, a piston, water, an explosion) keeps the vanilla spill.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -34,7 +34,7 @@ use mod_api::{
     PermissionLevel, PlayerContainerOpenEvent, PlayerRef, RecipeInput, RecipeMatch,
     RegisterCommandsEvent, Registrar, RegistrationContext, RightClickBlockEvent,
     RunModCommandEvent, Screen, ScreenClickEvent, ScreenDrawEvent, ScreenEvent, ServerHost, Tag,
-    Text, Transaction, UseItemEvent,
+    TagKey, Text, Transaction, UseItemEvent,
 };
 
 use crate::runtime::{
@@ -50,17 +50,17 @@ use crate::runtime::{
     empty_pattern_line, export_line, export_route, gave_line, give_amount, give_nothing_line,
     give_price, in_scan_box, inject_plan, injectable_at, insert_amount, insert_charge, insert_line,
     insert_nothing_line, insert_partial_line, insert_price, is_dump_module, is_modular_storage,
-    is_routable, is_storage_scanner, loaded_recipe_line, lock_press, matches_search, may_inspect,
-    merge_counts, merge_saved_order, missing_line, module_id, module_tier, no_power_line,
-    no_recipe_line, no_routable_line, no_saved_recipe_line, order_line, out_slot_room,
-    pattern_line, pattern_locked_line, pattern_needs, request_amount, request_charge, request_line,
-    request_no_power_line, request_nothing_line, request_out_slot_line, request_price,
-    restored_count, routable_line, routing_target, saved_recipes_line, scan_line, scan_positions,
-    scanner_open, scanner_radius, search_name, search_namespace, select_recipe, selection_line,
-    slot_accepts, sort_found, spend_power, star, store_recipe, stored_recipe_line,
-    tablet_active_link, tablet_cycle_index, tablet_cycle_line, tablet_link_line, tablet_link_list,
-    tablet_linked_pos, tablet_list_append, tablet_rows, tablet_stale_line, tablet_target,
-    target_open,
+    is_routable, is_storage_scanner, largest_tag, loaded_recipe_line, lock_press, matches_search,
+    may_inspect, merge_counts, merge_saved_order, missing_line, module_id, module_tier,
+    no_power_line, no_recipe_line, no_routable_line, no_saved_recipe_line, order_line,
+    out_slot_room, pattern_line, pattern_locked_line, pattern_needs, request_amount,
+    request_charge, request_line, request_no_power_line, request_nothing_line,
+    request_out_slot_line, request_price, restored_count, routable_line, routing_target,
+    saved_recipes_line, scan_line, scan_positions, scanner_open, scanner_radius, search_name,
+    search_namespace, select_recipe, selection_line, slot_accepts, sort_found, sort_found_by_tag,
+    spend_power, star, store_recipe, stored_recipe_line, tablet_active_link, tablet_cycle_index,
+    tablet_cycle_line, tablet_link_line, tablet_link_list, tablet_linked_pos, tablet_list_append,
+    tablet_rows, tablet_stale_line, tablet_target, target_open,
 };
 
 /// The block this slice implements, exactly as the content declares it.
@@ -2435,6 +2435,58 @@ fn saved_sort(data: Option<&Compound>) -> SortingMode {
     }
 }
 
+/// The merged list in the saved order. Every mode but `Tag` is the pure
+/// runtime's ([`sort_found`]); `Tag` needs the game's tag answers, so the
+/// glue sizes each kind's tags here and hands the pick to
+/// [`sort_found_by_tag`]: `Tags::item_tags` enumerates an item's tags (the
+/// pin sorts them by name; `None` — tags unavailable — counts as no tags, so
+/// the kind sorts by its own id, upstream's untagged branch), `Tags::items`
+/// counts a tag's members (a tag whose name or members answer `None` is
+/// skipped for sizing), and `Tags::name` spells the largest one's key. Sizes
+/// are cached per call: a scan's kinds share the big tags.
+fn sorted_found(host: &mut dyn ServerHost, mode: SortingMode, found: &[Found]) -> Vec<Found> {
+    if mode != SortingMode::Tag {
+        return sort_found(mode, found);
+    }
+    let mut sized: HashMap<TagKey, Option<(String, usize)>> = HashMap::new();
+    let mut largest: HashMap<String, String> = HashMap::new();
+    for entry in found {
+        let mut pairs: Vec<(String, usize)> = Vec::new();
+        let key = Identifier::parse(entry.item.as_str())
+            .ok()
+            .and_then(|id| host.item_key(&id));
+        if let Some(tags) = key.and_then(|key| host.tags().item_tags(key)) {
+            for tag in tags {
+                let pair = sized.entry(tag).or_insert_with(|| {
+                    let name = host.tags().name(tag).map(|id| id.to_string());
+                    let size = host.tags().items(tag).map(|members| members.len());
+                    match (name, size) {
+                        (Some(name), Some(size)) => Some((name, size)),
+                        _ => None,
+                    }
+                });
+                if let Some(pair) = pair {
+                    pairs.push(pair.clone());
+                }
+            }
+        }
+        let refs: Vec<(&str, usize)> = pairs
+            .iter()
+            .map(|(name, size)| (name.as_str(), *size))
+            .collect();
+        largest.insert(
+            entry.item.clone(),
+            largest_tag(&entry.item, &refs).to_owned(),
+        );
+    }
+    sort_found_by_tag(found, |item| {
+        largest
+            .get(item)
+            .cloned()
+            .unwrap_or_else(|| item.to_owned())
+    })
+}
+
 /// The scanner's saved routable set: upstream's `routable` list, one compound a
 /// cell whose `c` is the int array `[x, y, z]` (`BlockPosTools.write`). A block
 /// that has never starred anything has no list, which is the **empty** set — a
@@ -2652,7 +2704,7 @@ fn scan_readout(
         None => Vec::new(),
     };
     let found = scan_found(host, Driver::Caller(source), pos, &order, query);
-    let found = sort_found(saved_sort(data.as_ref()), &found);
+    let found = sorted_found(host, saved_sort(data.as_ref()), &found);
     if let Ok(after) = i32::try_from(after) {
         let mut spent = Compound::new();
         spent.insert(KEY_ENERGY.into(), Tag::Int(after));
@@ -2799,7 +2851,7 @@ fn contents_readout(
             entries
         }
     };
-    let found = sort_found(sort, &merge_counts(&entries));
+    let found = sorted_found(host, sort, &merge_counts(&entries));
     format!("{block}: {}", contents_line(target, &found))
 }
 
@@ -3396,9 +3448,8 @@ fn set_radius(host: &mut dyn ServerHost, pos: [i32; 3], wanted: i32) -> Option<i
 /// (`GuiStorageScanner`'s `sortChoice`, whose labels are `SortingMode
 /// .description`). Saves the mode in the scanner's compound under upstream's
 /// `sortMode` key (the serialized enum name), so the order survives a relaunch,
-/// and answers with it. `Tag` is refused: upstream sorts it by the "largest" tag
-/// an item is in, and this pin's tag service exposes no item-tag enumeration
-/// (`runtime::SortingMode::available`), so the port would have to invent an order.
+/// and answers with it. `Tag` sorts by each kind's largest tag through the
+/// tags service (`Tags::item_tags`/`items`/`name`, [`sorted_found`]).
 fn sort_readout(host: &mut dyn ServerHost, pos: [i32; 3], wanted: &str) -> String {
     let block = block_id_at(&*host, pos);
     if !is_storage_scanner(&block) {
@@ -3407,11 +3458,6 @@ fn sort_readout(host: &mut dyn ServerHost, pos: [i32; 3], wanted: &str) -> Strin
     let Some(mode) = SortingMode::from_description(wanted) else {
         return format!("{block}: unknown sort mode '{wanted}' (Amount+, Amount-, Mod, Tag, Name)");
     };
-    if !mode.available() {
-        return format!(
-            "{block}: sort Tag is not available in this build (it needs an item's tags, which this build does not list)"
-        );
-    }
     let Some(entity) = scanner_entity(&*host, pos) else {
         return format!("{block}: not a storage scanner");
     };

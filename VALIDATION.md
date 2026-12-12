@@ -2,9 +2,10 @@
 
 Slice 1 (the `modular_storage` block with a tier-1 storage module).
 
-**Version 0.2.24 is the current SDK package (2026-12-12):** one flat `.hmod`, SDK
+**Version 0.2.25 is the current SDK package (2026-12-12):** one flat `.hmod`, SDK
 nightly `11cd4438f756aa5ed1fb90802dfde0cf7a9e38be`, mixins
-`e59da9094f0c2fdda6c627fe9eff22dec6a906f0`. **§0z is slice 26's evidence (the
+`e59da9094f0c2fdda6c627fe9eff22dec6a906f0`. **§0za is slice 27's evidence (the
+Tag scan sort)**; **§0z is slice 26's evidence (the
 dump module)**; **§0y is slice 25's evidence (the
 storage tiers 2–4 and remote module re-derived; no version change)**;
 **§0x is slice 24's evidence (the
@@ -34,6 +35,51 @@ history. The 0.2.x `tools/e2e.sh` runs on a launcher-built game
 Every command below ran through `ports/tools/build-slot.sh` (a lease per step);
 in 0.1.0 compile steps forwarded to the second machine and game legs ran locally
 because the script uses `--offscreen`.
+
+## 0za. The Tag scan sort — version 0.2.25 (2026-12-12, pin 11cd443)
+
+Slice 27 closes slice 26's next-slice gap (derivation first, deviation 31
+and traps in `notes.md`, "Slice 27"): `SortingMode::Tag` re-derived at
+`11cd443`. Upstream's `findLargestTag` (`GuiStorageScanner.java:397-419` at
+`fc1b18a7`) counts each tag's members and keeps the strict maximum — but
+its shipped loop `break`s after the first tag, so it returns an arbitrary
+`HashSet`-first tag; this port fixes that upstream defect and carries the
+intended most-members pick through the pin's `Tags::item_tags` (name-sorted
+enumeration), `Tags::items` sizes and `Tags::name`, with an untagged kind
+sorting by its own id. The in-game rig's eight kinds and largest tags were
+derived pre-play from the prepared 26.3 tag data; the scan answers that
+exact order (iron_pickaxe fourth by `enchantable/vanishing`, not first by
+its first tag), `Name` on the same rig starts at apple, and the row
+contents view follows the same order for free. Scanner verdicts stand
+(slice 22); tiers stay blocked (slice 25); the dump Screen stays blocked
+(slice 26); XNet out.
+
+| Step | Command | Result | Log |
+|---|---|---|---|
+| derivation | upstream `findLargestTag`/`compareByTag`/`SortingMode` at `fc1b18a7` + McJtyLib `TagTools` @ `ef393e60` + jar class strings (sha256 `4fe6241d…81e6`) + pin `Tags` trait/host impl + prepared-26.3 tag expansion | per-part verdicts cited; the shipped first-tag `break` proved and fixed as an upstream defect; clones deleted after recording | `tagsort-11cd443/verify-first.log` |
+| red proof (rules) | `cargo test` with `largest_tag` stubbed to the first tag, `sort_found_by_tag` to the Name order, a saved `TAG` reading as `NAME` | **FAILED. 100 passed; 3 failed**, `TEST_EXIT:101` | `tagsort-11cd443/slice27-red.log` |
+| tests | `cargo test` (slot, remote forwarded, `BUILD_LOCAL` unset) | **103 passed**, 0 failed, `TEST_EXIT:0` (101 + 2 runtime); `sdk-test.log` refreshed | `tagsort-11cd443/slice27-test.log` |
+| lints | `cargo clippy --all-targets -- -D warnings` (slot, remote forwarded) | `CLIPPY_EXIT:0`, 0 warnings (first run caught one needless-borrow lint in the new test, fixed) | `tagsort-11cd443/slice27-clippy.log` |
+| format | `rustfmt --edition 2024 --check src/{lib,support,runtime}.rs` (slot, remote forwarded; the formatted tree is the local `rustfmt` pass after the first check's diffs, all in the new code) | `FMT_EXIT:0` | `tagsort-11cd443/slice27-fmt.log` |
+| SDK gate | `cargo horizon-mod check` (`BUILD_LOCAL=1`, local) | `TREE_CHECK_EXIT:0` — *"…uses 614 items of the API … Made for 11cd443."* | `tagsort-11cd443/slice27-build.log` |
+| package | `rm -f Cargo.lock && cargo horizon-mod build`, twice in one slot run (`BUILD_LOCAL=1`, local) | **154,139 B**, SHA-256 `80a44bcd6a343a5f95c9a7a0a6ff800d31dbb5c10c98181cc9148175c80391b4`, **`cmp`-identical**; README and manifest edited before the build, gate says `package matches the tree` | `tagsort-11cd443/slice27-build.log` |
+| package check | `cargo horizon-mod check rftoolsstorage.hmod` | `rftoolsstorage 0.2.25 (native-mod, format native-1/11cd443…/e59da90…, for 26.3)`, **154,139 bytes**, `FILE_CHECK_EXIT:0` | `tagsort-11cd443/slice27-build.log` |
+| entries | `unzip -l rftoolsstorage.hmod` | **76 files**, no `Cargo.lock` | `tagsort-11cd443/slice27-build.log` |
+| fits, the pin | `cargo horizon-mod fits … --build 11cd4438f756aa5ed1fb90802dfde0cf7a9e38be` | `11cd443  made for`, `FITS_PIN_EXIT:0` | `tagsort-11cd443/slice27-build.log` |
+| fits, another build | `cargo horizon-mod fits … --build 0b14f8acfd97fa2c750e42795249dcc981178ca4` | `FITS_OTHER_EXIT:1` — 9 items removed at that build (incl. `Tags::item_tags`, `Tags::name`); correctly refused | `tagsort-11cd443/slice27-build.log` |
+| launcher build | `BUILD_LOCAL=1 ports/tools/launcher-game.sh build rftoolsstorage` | exit 0 (`native-11cd443-80dca8e93404`; attempts 1–2 exit 10 on a concurrent native-build lock) | `tagsort-11cd443/slice27-launcher-build.log` |
+| in game | `build-slot.sh e2e … -- bash tools/e2e.sh` (`CONTROL_GAME=`, `BUILD_LOCAL=1`) | **PASS** + `EXIT:0` — Tag legs parsed (saved `TAG`, exact derived order candle/coal/egg/iron_pickaxe/apple/lantern/oak_slab/module0 at 4900, Name differential at 4800, Tag again at 4700, contents candle-before-apple free), every earlier phase green in the same run | `rftoolsstorage-e2e/e2e-tagsort.log` |
+| control | the same leg on the Nightly without the package | **FAIL** + `EXIT:1` (`{"error":"unknown item rftoolsstorage:storage_scanner"}`) | `rftoolsstorage-e2e/e2e-tagsort-control.log` |
+| selftest | `SELFTEST=tagsort` (asserts the Tag order did NOT happen) | **FAIL** + `EXIT:1` — *"the Tag scan ordered minecraft:candle 3, … so this inverted assertion fails as it must"* | `rftoolsstorage-e2e/e2e-tagsort-selftest.log` |
+| e2e gate | `check-e2e-logs.py rftoolsstorage-e2e --strict`; `check-e2e-logs.py rftoolsstorage --strict` | `logs=90 ok=90` and `logs=11 ok=11`, both exit 0 | — |
+| slice gate | `check-slice.py rftoolsstorage --strict` | `ok rftoolsstorage: pin, ladder, both verdicts, notes`, exit 0 | — |
+| package gate | `verify-sdk-package.py rftoolsstorage` | `1/1 package(s) verified`, exit 0 (`package matches the tree`, `103 passed` via refreshed `sdk-test.log`, R9) | — |
+| recipe types | `check-recipe-types.py rftoolsstorage` | `rftoolsstorage: ok`, exit 0 | — |
+| skills gate | `check-skills.py --notes ports/rftoolsstorage --strict` | PASS, exit 0 | — |
+
+Scoped `BUILD_LOCAL=1` steps: `cargo horizon-mod check/build/fits`, the
+launcher build, and the e2e legs. Unit tests, clippy and fmt ran forwarded
+to the remote slot with `BUILD_LOCAL` unset.
 
 ## 0z. The dump module — version 0.2.24 (2026-12-12, pin 11cd443)
 

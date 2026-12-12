@@ -703,7 +703,8 @@ pub enum SortingMode {
     AmountDescending,
     /// `MOD` — the GUI's "Mod".
     Mod,
-    /// `TAG` — the GUI's "Tag"; blocked at this pin, see [`SortingMode::available`].
+    /// `TAG` — the GUI's "Tag", by each kind's largest tag
+    /// ([`sort_found_by_tag`]; the glue answers the tags part).
     Tag,
     /// `NAME` — the GUI's "Name", the default.
     Name,
@@ -751,31 +752,23 @@ impl SortingMode {
     }
 
     /// A saved serialized name back to the mode. A missing or unknown value is
-    /// the default (`StorageScannerData.DEFAULT.sortingMode` is `NAME`); a saved
-    /// `TAG` also reads as `NAME`, because this pin cannot compute that order
-    /// (see [`SortingMode::available`]).
+    /// the default (`StorageScannerData.DEFAULT.sortingMode` is `NAME`).
     #[must_use]
     pub fn from_saved(saved: Option<&str>) -> Self {
         saved.and_then(Self::from_serialized).unwrap_or(Self::Name)
     }
 
-    /// A serialized name back to the mode, for the three orders this pin can
-    /// compute (`TAG` is deliberately absent, see [`SortingMode::available`]).
+    /// A serialized name back to the mode, all five GUI choices.
     fn from_serialized(name: &str) -> Option<Self> {
-        [Self::AmountAscending, Self::AmountDescending, Self::Mod]
-            .into_iter()
-            .find(|mode| mode.serialized_name() == name)
-    }
-
-    /// Whether this order can be computed at this pin. `TAG` sorts by the
-    /// "largest" tag an item is in (`GuiStorageScanner.findLargestTag`), which
-    /// needs the set of tags an item belongs to. The SDK's `Tags` service
-    /// (`horizon_mod_vocab::Tags`) answers only whether an item is in a **named**
-    /// tag and lists a tag's members, with no way to list an item's tags or every
-    /// tag, so `TAG` is `blocked(no item-tag enumeration)`.
-    #[must_use]
-    pub fn available(self) -> bool {
-        !matches!(self, Self::Tag)
+        [
+            Self::AmountAscending,
+            Self::AmountDescending,
+            Self::Mod,
+            Self::Tag,
+            Self::Name,
+        ]
+        .into_iter()
+        .find(|mode| mode.serialized_name() == name)
     }
 }
 
@@ -785,9 +778,10 @@ impl SortingMode {
 /// namespace then the item id (upstream compares the namespace and breaks a tie
 /// on the hover name); `Amount+`/`Amount-` sort by the merged count and are
 /// **stable**, so equal counts keep the order the walk first met them (upstream
-/// calls `List.sort`, which is stable and has no secondary key). `Tag` cannot be
-/// computed at this pin (see [`SortingMode::available`]) and falls back to
-/// `Name`.
+/// calls `List.sort`, which is stable and has no secondary key). `Tag` is not
+/// computed here — this pure rule has no tag answers; the glue routes it to
+/// [`sort_found_by_tag`] and a bare `Tag` here falls back to `Name` (every
+/// kind's own-id key, upstream's untagged branch).
 #[must_use]
 pub fn sort_found(mode: SortingMode, found: &[Found]) -> Vec<Found> {
     let mut sorted = found.to_vec();
@@ -803,6 +797,45 @@ pub fn sort_found(mode: SortingMode, found: &[Found]) -> Vec<Found> {
         SortingMode::Name | SortingMode::Tag => sorted.sort_by(|a, b| a.item.cmp(&b.item)),
     }
     sorted
+}
+
+/// `GuiStorageScanner.findLargestTag`'s pick: the tag with the most members
+/// (`TagTools.getItemsForTag(tag)` counted), ties keeping the first maximum
+/// in enumeration order (the pin enumerates an item's tags sorted by name).
+/// `tags` is `(tag name, member count)` pairs in that order; an item in no
+/// tag sorts by its own id (`Tools.getId(stack)` upstream).
+#[must_use]
+pub fn largest_tag<'a>(item_id: &'a str, tags: &[(&'a str, usize)]) -> &'a str {
+    let mut best: Option<(&str, usize)> = None;
+    for &(name, size) in tags {
+        if best.is_none_or(|(_, best_size)| size > best_size) {
+            best = Some((name, size));
+        }
+    }
+    best.map_or(item_id, |(name, _)| name)
+}
+
+/// The `Tag` order (`GuiStorageScanner.compareByTag`): ascending by each
+/// kind's largest tag — compared as a location, namespace then path — with
+/// the item id breaking a tie (upstream breaks it on the hover name, which
+/// is client-only; slice 11's deviation 2). `key` is the glue's largest-tag
+/// answer for an item id. The sort is stable, as upstream's `List.sort`.
+#[must_use]
+pub fn sort_found_by_tag(found: &[Found], key: impl Fn(&str) -> String) -> Vec<Found> {
+    fn location(tag: &str) -> (&str, &str) {
+        // ResourceLocation.compareTo: namespace first, then path.
+        tag.split_once(':').unwrap_or(("", tag))
+    }
+    let mut keyed: Vec<(String, &Found)> = found
+        .iter()
+        .map(|entry| (key(&entry.item), entry))
+        .collect();
+    keyed.sort_by(|a, b| {
+        location(&a.0)
+            .cmp(&location(&b.0))
+            .then_with(|| a.1.item.cmp(&b.1.item))
+    });
+    keyed.into_iter().map(|(_, entry)| entry.clone()).collect()
 }
 
 // --- the scanner's item slots and its inject tick (slice 6) ----------------
@@ -3083,15 +3116,8 @@ mod tests {
         );
         assert_eq!(
             SortingMode::from_saved(Some("TAG")),
-            SortingMode::Name,
-            "TAG cannot be honoured at this pin, so it reads as the default"
-        );
-        assert!(SortingMode::Name.available());
-        assert!(SortingMode::AmountAscending.available());
-        assert!(SortingMode::Mod.available());
-        assert!(
-            !SortingMode::Tag.available(),
-            "the SDK has no item-tag enumeration; upstream's findLargestTag needs one"
+            SortingMode::Tag,
+            "a saved TAG reads back as Tag at this pin (slice 27)"
         );
     }
 
@@ -3154,6 +3180,119 @@ mod tests {
                 ("rftoolsstorage:storage_module0".to_owned(), 1),
             ],
             "Mod groups minecraft before rftoolsstorage"
+        );
+    }
+
+    #[test]
+    fn find_largest_tag_picks_the_tag_with_the_most_members() {
+        // minecraft:iron_pickaxe's tags at 26.3, in the pin's name order with
+        // their expanded member counts (pre-play derivation, slice 27 log):
+        // the largest is enchantable/vanishing (92), not the first tag.
+        let pickaxe: [(&str, usize); 7] = [
+            ("minecraft:breaks_decorated_pots", 37),
+            ("minecraft:cluster_max_harvestables", 7),
+            ("minecraft:enchantable/durability", 83),
+            ("minecraft:enchantable/mining", 29),
+            ("minecraft:enchantable/mining_loot", 28),
+            ("minecraft:enchantable/vanishing", 92),
+            ("minecraft:pickaxes", 7),
+        ];
+        assert_eq!(
+            largest_tag("minecraft:iron_pickaxe", &pickaxe),
+            "minecraft:enchantable/vanishing",
+            "most members wins, wherever it sits in the enumeration"
+        );
+        assert_eq!(
+            largest_tag(
+                "minecraft:coal",
+                &[
+                    ("minecraft:coals", 2),
+                    ("minecraft:furnace_minecart_fuel", 2),
+                ]
+            ),
+            "minecraft:coals",
+            "a tie keeps the first maximum (strict >, as upstream's loop)"
+        );
+        assert_eq!(
+            largest_tag("minecraft:egg", &[("minecraft:eggs", 3)]),
+            "minecraft:eggs",
+            "a single tag is the largest"
+        );
+        assert_eq!(
+            largest_tag("rftoolsstorage:storage_module0", &[]),
+            "rftoolsstorage:storage_module0",
+            "no tags sorts by the item's own id (Tools.getId)"
+        );
+    }
+
+    #[test]
+    fn the_tag_sort_orders_by_each_kinds_largest_tag() {
+        // The slice-27 rig's derived largest tags (prepared 26.3 tag data):
+        // candle->candles, coal->coals, egg->eggs, iron_pickaxe->
+        // enchantable/vanishing, apple->horse_food, lantern->lanterns,
+        // oak_slab->slabs, storage_module0->its own id (untagged).
+        let key = |item: &str| match item {
+            "minecraft:candle" => "minecraft:candles".to_owned(),
+            "minecraft:coal" => "minecraft:coals".to_owned(),
+            "minecraft:egg" => "minecraft:eggs".to_owned(),
+            "minecraft:iron_pickaxe" => "minecraft:enchantable/vanishing".to_owned(),
+            "minecraft:apple" => "minecraft:horse_food".to_owned(),
+            "minecraft:lantern" => "minecraft:lanterns".to_owned(),
+            "minecraft:oak_slab" => "minecraft:slabs".to_owned(),
+            other => other.to_owned(),
+        };
+        let found = merge_counts(&[
+            ("minecraft:oak_slab".to_owned(), 1),
+            ("rftoolsstorage:storage_module0".to_owned(), 1),
+            ("minecraft:apple".to_owned(), 1),
+            ("minecraft:iron_pickaxe".to_owned(), 1),
+            ("minecraft:coal".to_owned(), 1),
+            ("minecraft:lantern".to_owned(), 1),
+            ("minecraft:egg".to_owned(), 1),
+            ("minecraft:candle".to_owned(), 1),
+        ]);
+        let tagged_sorted = sort_found_by_tag(&found, key);
+        let tagged: Vec<&str> = tagged_sorted
+            .iter()
+            .map(|entry| entry.item.as_str())
+            .collect();
+        assert_eq!(
+            tagged,
+            [
+                "minecraft:candle",
+                "minecraft:coal",
+                "minecraft:egg",
+                "minecraft:iron_pickaxe",
+                "minecraft:apple",
+                "minecraft:lantern",
+                "minecraft:oak_slab",
+                "rftoolsstorage:storage_module0",
+            ],
+            "candles < coals < eggs < enchantable/vanishing < horse_food < lanterns < slabs < own id"
+        );
+        let named_sorted = sort_found(SortingMode::Name, &found);
+        let named: Vec<&str> = named_sorted
+            .iter()
+            .map(|entry| entry.item.as_str())
+            .collect();
+        assert_ne!(
+            tagged, named,
+            "the Tag order is the mode, not the rig: Name starts at apple"
+        );
+        // Two kinds sharing a largest tag fall back to the item id.
+        let pair = merge_counts(&[
+            ("minecraft:oak_planks".to_owned(), 1),
+            ("minecraft:birch_planks".to_owned(), 1),
+        ]);
+        let shared_sorted = sort_found_by_tag(&pair, |_| "minecraft:planks".to_owned());
+        let shared: Vec<&str> = shared_sorted
+            .iter()
+            .map(|entry| entry.item.as_str())
+            .collect();
+        assert_eq!(
+            shared,
+            ["minecraft:birch_planks", "minecraft:oak_planks"],
+            "a shared largest tag ties on the item id"
         );
     }
 

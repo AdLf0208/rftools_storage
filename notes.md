@@ -13,7 +13,7 @@ differences, are in [`FINDINGS.md`](FINDINGS.md).
 publishing (ARCHITECTURE.md §8); the port carries the upstream MIT notice in
 [`LICENSE`](LICENSE) and its provenance in [`LICENSE-NOTICE.md`](LICENSE-NOTICE.md).
 
-**Format: the SDK package (2026-11-18), version 0.2.24.** One flat `.hmod` —
+**Format: the SDK package (2026-11-18), version 0.2.25.** One flat `.hmod` —
 `horizon-mod.toml` + `Cargo.toml` + `src/` + `assets/` + `data/` — built by the
 launcher against SDK nightly **`11cd4438f756aa5ed1fb90802dfde0cf7a9e38be`** with
 horizon-mixins **`e59da9094f0c2fdda6c627fe9eff22dec6a906f0`** (see
@@ -42,7 +42,8 @@ horizon-mixins **`e59da9094f0c2fdda6c627fe9eff22dec6a906f0`** (see
 [`## Slice 23`](#slice-23--the-scanner-lists-ordering-controls-version-0222),
 [`## Slice 24`](#slice-24--the-modular-storages-compact-version-0223),
 [`## Slice 25`](#slice-25--the-storage-tiers-2--4-and-the-remote-module-re-derived-no-version-change),
-[`## Slice 26`](#slice-26--the-dump-module-version-0224)).
+[`## Slice 26`](#slice-26--the-dump-module-version-0224),
+[`## Slice 27`](#slice-27--the-tag-scan-sort-version-0225)).
 The retired `.hnmod` container pinned Horizon `1d63e0a5…` / mixins `5a64af93…`;
 `src/runtime.rs` was byte-identical to the retired
 `mixins/rftoolsstorage/runtime.rs` until the 2026-11-18 review fixes gave it the
@@ -70,8 +71,8 @@ the stack went in whole) and slice 10 (the scan's **search filter**: the GUI lis
 search box as `scan`'s optional term — every word a case-insensitive name contains
 or `@modid` a namespace prefix) and slice 11 (the scan list's **sort choice**:
 `/rftoolsstorage sort <pos> <mode>` sets the GUI list's order — `Amount+`, `Amount-`,
-`Mod` or `Name`, saved with the block so it survives a relaunch; `Tag` is
-`blocked(no item-tag enumeration)`) and slice 12 (the scanner's **routable star
+`Mod`, `Tag` (slice 27) or `Name`, saved with the block so it survives a relaunch; slice 11
+left `Tag` as `blocked(no item-tag enumeration)` at its pin, re-derived at `11cd443` in slice 27) and slice 12 (the scanner's **routable star
 list**: `/rftoolsstorage routable <pos> <target> <on|off>` saves the GUI's
 per-inventory star, and only a starred inventory is routed into while the scan
 still lists every inventory in the box; a fresh scanner starts with nothing
@@ -286,7 +287,22 @@ The gap list below is the rest of the mod.
 
 ## Upstream defects fixed
 
-None. The two candidates were checked and left alone, on purpose:
+- **`GuiStorageScanner.findLargestTag` returns the first tag, not the
+  largest** (slice 27). At `fc1b18a7` the loop's `break`
+  (`GuiStorageScanner.java:415`) sits inside `if (size > s)`, and `s` starts
+  at `-1`, so the first tag of `TagTools.getTags(item)` — a `HashSet`
+  (`Collectors.toSet()`), unspecified order — always wins and the size
+  comparison is dead code after it. The older branch's same function has no
+  `break` and computes the true maximum, and `SortingMode.TAG`'s tooltip
+  says "Sort by most common tag": this port fixes the `break` (largest =
+  most members, strict `>` first maximum) instead of reproducing an
+  arbitrary-tag order. Evidence: `tagsort-11cd443/verify-first.log`; the
+  in-game rig includes `minecraft:iron_pickaxe`, whose first-by-name tag
+  (`breaks_decorated_pots`, 37) differs from its largest
+  (`enchantable/vanishing`, 92), so the game leg distinguishes the fix from
+  the shipped loop. Worth an upstream report if asked; none filed.
+
+The other two candidates were checked and left alone, on purpose:
 
 - the **dead fill overlay** (§3 above) is a commented `@todo 1.14` deferral, not
   a broken behaviour, so it is a deviation/gap;
@@ -321,7 +337,7 @@ None. The two candidates were checked and left alone, on purpose:
   vanilla lock). The **request path** is slice 7, the
   give-from-screen path is slice 8, the insert-from-screen path is slice 9, the
   search filter is slice 10, the sort is slice 11 and the star list is slice 12;
-  `Tag` sorting is `blocked(no item-tag enumeration)`.
+  `Tag` sorting is slice 27 (re-derived at `11cd443`: `Tags::item_tags`/`items`/`name`).
 - Storage tiers 2-4 (`storage_module1..3`) and the remote module
   (`storage_module6`, "DO NOT USE" in the jar's lang): **re-derived at
   `11cd443` in slice 25** — `blocked(container per block)` (tier 2's 201
@@ -4589,6 +4605,190 @@ container is the missing symbol, slice 25) and the dump module's
 missing symbol). The scanner GUI's compact/cycle/visible-size stay
 `blocked(no list widget)` (slice 22); XNet access settings stay out.
 
+## Slice 27 — the Tag scan sort (version 0.2.25)
+
+This slice closes slice 26's `### Next slice`: *"The **`Tag` scan sort
+re-derived at `11cd443`** — slice 11 left `SortingMode::Tag` as
+`blocked(no item-tag enumeration)` (the GUI's "largest tag" order,
+`GuiStorageScanner.findLargestTag`), but this slice's gate measured
+`Tags::item_tags(ItemKey) -> Option<Vec<TagKey>>` in the pin's surface
+(present at `11cd443`, refused by `fits` against `0b14f8a`): first prove
+in game that `item_tags` answers at this pin (a `scan` ordered by `Tag`
+over kinds with distinct largest tags, the reply parsed), then carry
+whichever order upstream's `findLargestTag` computes (largest tag by the
+GUI's own rule, read from the jar/source first) or record the remaining
+symbol with citations."* The derivation ran first (evidence:
+`ports/_shared/evidence/rftoolsstorage/tagsort-11cd443/verify-first.log`:
+upstream `GuiStorageScanner.java:397-429` and `SortingMode.java` at
+`fc1b18a7`, McJtyLib 1.21_neo @ `ef393e60` `TagTools.java`, a jar
+class-string cross-check — `findLargestTag`/`compareByTag`/`getTags` in
+the shipped `GuiStorageScanner.class`, jar sha256 `4fe6241d…81e6` — plus
+the pin's `Tags` trait and host implementation). The clones
+(`/tmp/opencode/rfstagsort-up`, `/tmp/opencode/rfstagsort-lib`, never in
+the tree) were deleted after these findings were recorded.
+
+**Pin:** Horizon `11cd4438f756aa5ed1fb90802dfde0cf7a9e38be`, horizon-mixins
+`e59da9094f0c2fdda6c627fe9eff22dec6a906f0`, mod API 0.2, game 26.3.
+**Version 0.2.25.**
+
+### Derivation (findLargestTag exact semantics, cited)
+
+| Piece | Upstream at `fc1b18a7` | Verdict |
+|---|---|---|
+| tags of an item | `TagTools.getTags(item)` = `builtInRegistryHolder().tags().collect(Collectors.toSet())` (McJtyLib `TagTools.java`); empty -> `Tools.getId(stack)` (the item's own id); one tag -> that tag | **carried** — `Tags::item_tags` (pin: tags holding the item, sorted by tag name, `native_tags.rs:61-85`; `None` when unavailable, never partial) with the own-id fallback for `None`/empty |
+| largest | loop counts `TagTools.getItemsForTag(tag)` per tag and keeps the strict maximum — **but the shipped `break` (`:415`, inside the `if`) exits after the first tag**, so the shipped pick is that arbitrary HashSet-first tag (see `## Upstream defects fixed`) | **carried (defect-fixed)** — most members wins (`Tags::items(tag).len()`), strict `>` keeps the first maximum in the pin's name order |
+| order | `compareByTag`: `findLargestTag(s1).compareTo(findLargestTag(s2))` (a `ResourceLocation`: namespace, then path), tie on the hover name; `List.sort` (stable) | **carried** — `(namespace, path)` compare then the item id (slice 11 deviation 2: the hover name is client-only, the id is the port's server-side reading) |
+| saved choice | `sortMode` serialized enum (`TAG`); `SortingMode.byDescription("Tag")` | **carried** — `from_saved` now reads `TAG` back as `Tag` (slice 11 read it as `NAME`); the command accepts `Tag` |
+| tag size surface | no dedicated size query upstream either (it counts holders) | **carried by composition** — `Tags::items(tag).len()`; a tag whose name/members answer `None` is skipped for sizing, and if none size the kind falls back to its own id |
+
+No piece is `blocked(<symbol>)`: the three reads all exist at `11cd443`
+(`item_tags` and `name` are both in the `fits`-other refusal list against
+`0b14f8a`, measured in this slice's ladder), and slice 26 already proved
+`item_tags` answering in game (the dump's common-tag legs). This slice
+re-proves it through the scan order itself, before relying on it for
+anything else: the rig's kinds and their derived largest tags were stated
+pre-play from the prepared 26.3 tag data (log): candle→`candles` (17),
+coal→`coals` (2, tied with `furnace_minecart_fuel`, first by name),
+egg→`eggs` (3), iron_pickaxe→`enchantable/vanishing` (92; its first-by-name
+tag is `breaks_decorated_pots`, 37), apple→`horse_food` (8),
+lantern→`lanterns` (10), oak_slab→`slabs` (101), storage_module0→its own
+id (in no tag).
+
+### What the slice does
+
+- **Pure rules** (`runtime.rs`): `largest_tag` (the most-members pick over
+  `(name, size)` pairs in enumeration order; empty falls back to the item
+  id) and `sort_found_by_tag` (stable order by the largest tag as a
+  `(namespace, path)` location, item id tie-break). `SortingMode::
+  from_saved` honours a saved `TAG`; `available()` is gone (all five modes
+  compute at this pin), and a bare `sort_found(Tag)` keeps the own-id
+  fallback for callers without tag answers.
+- **Glue** (`support.rs`): `sorted_found` routes `Tag` (and only `Tag`) to
+  the tags service — `item_key` → `item_tags` → per-tag `name` + `items`
+  sizes cached per call — and both sorted surfaces use it: the `scan`
+  readout and the `contents` row view (upstream orders both lists with the
+  same comparator). `sort Tag` no longer refuses; it saves `TAG` and
+  answers `sort Tag`.
+
+### Deviation this slice adds
+
+31. **The shipped `findLargestTag` loop's `break` is fixed, not reproduced**
+    (`## Upstream defects fixed` above). The port consequently orders by an
+    item's genuinely largest tag where the jar, as shipped, orders by an
+    arbitrary first tag of a `HashSet`. Two readings fall out of the gate
+    beside it: a size tie keeps the first maximum in the pin's name-sorted
+    enumeration (upstream's tie would be its HashSet's order — there is no
+    deterministic upstream tie to copy), and a tag whose member read
+    answers `None` (an unresolved member at the pin) is skipped for sizing
+    rather than counted as zero, because the pin's contract is "never a
+    partial list": counting it 0 could crown it largest on a truncated
+    answer. `item_tags` answering `None` (tags unavailable) reads as the
+    untagged branch — the kind sorts by its own id and nothing is invented.
+
+**Changelog (0.2.25).** The scanner list's `Tag` sort now works:
+`/rftoolsstorage sort <pos> Tag` saves the GUI's largest-tag order and
+every scan (and row-contents listing) orders its kinds by each one's
+largest tag — the tag with the most members — with an untagged kind
+sorting by its own id, replacing slice 11's refusal. The other four modes
+are unchanged.
+
+### Red → green
+
+Three runtime rules were written first and stubbed to the pre-slice
+behaviour (`largest_tag` returning the first tag — the shipped loop's
+shape — `sort_found_by_tag` answering the `Name` order, a saved `TAG`
+reading as `NAME`) and the suite run **before** implementing them
+(`tagsort-11cd443/slice27-red.log`): `100 passed; 3 failed`,
+`TEST_EXIT:101` — the largest-pick test failed with
+`left: "minecraft:breaks_decorated_pots"` (the stub's first tag) against
+`enchantable/vanishing`. Green: **103 passed** (101 + 2 runtime),
+`CLIPPY_EXIT:0`, `FMT_EXIT:0`.
+
+### In game (`ports/_shared/evidence/rftoolsstorage-e2e/`)
+
+| Leg | Log | Verdict |
+|---|---|---|
+| default, the launcher-built 0.2.25 package | `e2e-tagsort.log` | **PASS** + `EXIT:0` |
+| control (the same Nightly without the package) | `e2e-tagsort-control.log` | **FAIL** + `EXIT:1` (`{"error":"unknown item rftoolsstorage:storage_scanner"}`) |
+| `SELFTEST=tagsort` (also `TAGSORT_SELFTEST=1`) | `e2e-tagsort-selftest.log` | **FAIL** + `EXIT:1` — asserts the Tag order did NOT happen |
+
+The new legs (lines in `e2e-tagsort.log`): a fresh scanner at `X-9` with
+radius 2 and seven chests holding the eight derived kinds (apple 4 +
+candle 3 in one chest's slots 0/1, coal 5, egg 2, iron_pickaxe 1,
+lantern 6, oak_slab 7, storage_module0 1), buffer 5,000:
+
+```
+sort Tag: rftoolsstorage:storage_scanner: sort Tag
+saved sortMode: TAG
+scan Tag: rftoolsstorage:storage_scanner: minecraft:candle 3, minecraft:coal 5, minecraft:egg 2, minecraft:iron_pickaxe 1, minecraft:apple 4, minecraft:lantern 6, minecraft:oak_slab 7, rftoolsstorage:storage_module0 1 (4900/50000 FE); buffer now 4900
+scan Name: rftoolsstorage:storage_scanner: minecraft:apple 4, minecraft:candle 3, minecraft:coal 5, minecraft:egg 2, minecraft:iron_pickaxe 1, minecraft:lantern 6, minecraft:oak_slab 7, rftoolsstorage:storage_module0 1 (4800/50000 FE)
+scan Tag again: rftoolsstorage:storage_scanner: minecraft:candle 3, minecraft:coal 5, minecraft:egg 2, minecraft:iron_pickaxe 1, minecraft:apple 4, minecraft:lantern 6, minecraft:oak_slab 7, rftoolsstorage:storage_module0 1 (4700/50000 FE)
+contents of the apple+candle chest under Tag: rftoolsstorage:storage_scanner: contents 13 102 -8: minecraft:candle 3, minecraft:apple 4
+```
+
+That is the pre-play derivation read back exact: `candles < coals < eggs <
+enchantable/vanishing < horse_food < lanterns < slabs < own id`.
+`iron_pickaxe` sits fourth, behind `egg` — under the shipped first-tag
+loop it would sort by `breaks_decorated_pots` and sit first, and under
+`Name` the same rig starts at `apple` (the differential, parsed above),
+so the order is the mode and the pick is the maximum, not either bug or
+the rig. The untagged `storage_module0` sorts last by its own id. The
+contents row follows the same order (candle before apple in the chest
+whose slot 0 is the apple) and stays free (buffer parsed 4700 before and
+after). Every earlier phase passes in the same run, slices 1–26 included
+the slice-11 sort legs (Amount+/Amount-/Mod/Name unchanged) and the
+slice-26 dump legs.
+
+### Coverage (the families this slice changes)
+
+| Family | State |
+|---|---|
+| `sort <pos> Tag`, its parsed reply and saved `TAG` | **tested** — `sort Tag` + `data get sortMode` = `TAG` (`e2e-tagsort.log`); the saved-value round trip unit-tested |
+| the Tag order over kinds with distinct largest tags | **tested** — exact parsed order (4900 FE), restored on the second Tag scan (4700); unit rules `find_largest_tag_picks_the_tag_with_the_most_members`, `the_tag_sort_orders_by_each_kinds_largest_tag` |
+| the `findLargestTag` defect fix (largest, not first tag) | **tested** — `iron_pickaxe` fourth by `enchantable/vanishing` (92), not first by `breaks_decorated_pots` (37); the red proof's stub failed on exactly that first-tag answer |
+| untagged fallback (own id) | **tested** — `storage_module0` parses last by `rftoolsstorage:storage_module0`; unit rule |
+| largest-tag tie (first maximum) and shared-tag item-id tie-break | **tested (unit)** — coal's 2/2 tie and the planks pair; the in-game rig has no shared-largest pair |
+| `item_tags`/`items` answering `None` degrades to own-id / skipped tag | **tested by construction** — the glue's `None` arms are upstream's untagged branch; unavailable tags cannot be forced in the rig (the answers themselves are proved present by the scan order) |
+| the row contents view under `Tag` | **tested** — candle before apple in the seeded chest, buffer unchanged |
+| the other four modes | **tested** — slice-11 legs green in the same run; Name re-parsed on the tag rig (4800 FE) |
+| the GUI list widget itself; compact/cycle/visible-size | **not ported** — `blocked(no list widget)`, slice 22 (unchanged) |
+
+### Traps this slice paid for
+
+1. **The rig must stand on the platform fill.** The first main-leg run
+   failed at placement: the rig sat at `X-12`, west of the `PX±9` fill,
+   so `stand_at` teleported the player into air and the place attempts
+   read `no visible face to place … (block: minecraft:air)` with the
+   player at y≈89. Moved to `X-9` (the fill's edge column; the dump
+   scanner's old cell one east is plain stone by then, no inventory, so
+   the radius-2 box stays clean) and the leg passed unchanged.
+2. **`fits` against `0b14f8a` now refuses `Tags::name` too** (9 items,
+   measured): both new reads are `11cd443` surface, which is the correct
+   refusal, not a finding against the package.
+
+### Next slice
+
+The **tablet's screen interactions** — what slices 18/20/21 left of the
+tablet: its own GUI list and its menu-slot clicks (the `## Gaps` line:
+"what stays out is its own GUI list, its `IItemCycler` hotbar list and
+menu-slot clicks"; the hotbar cycle is slice 21 and the linked readback
+slice 20). Derive first from upstream `TabletItem`/`GuiStorageScanner`
+at `fc1b18a7` (what screen the tablet opens and what a row click sends),
+then carry whichever click the pin expresses over slice 18's tablet menu
+in the slices 8/9 pattern, or record `blocked(<symbol>)` per part.
+Concrete assertion: far from two linked scanners, right-click the
+tablet, `ctl screen` parses the row slots, `ctl click-slot <row>` and
+the parsed reply plus buffer/inventory delta match the derived rule
+exactly (the derived price, nothing else moved), with
+`SELFTEST=tabletclick` inverting it. Standing rule first at every new
+pin: re-verify the tier verdicts (slice 25, a per-instance container is
+the missing symbol) and the dump module's `blocked(no Screen module
+block)` (slice 26). The scanner GUI's compact/cycle/visible-size stay
+`blocked(no list widget)` (slice 22); XNet stays out; the
+`modular_storage` recipe stays `blocked(rftoolsbase:machine_frame)`
+until the rftoolsbase port is re-cut at `11cd443` (its package still
+pins the retired `0a875da`).
+
 ## Verification
 
 Skills: superpowers/using-superpowers, writing-plans, test-driven-development, systematic-debugging, verification-before-completion; BeautifulRust/rust-best-practices, rust-port
@@ -4596,6 +4796,33 @@ Skills: superpowers/using-superpowers, writing-plans, test-driven-development, s
 Full evidence in [`VALIDATION.md`](VALIDATION.md); the e2e logs are in
 `ports/_shared/evidence/rftoolsstorage-e2e/` (the game legs) and
 `ports/_shared/evidence/rftoolsstorage/` (the ladder, package and fits).
+
+**Slice 27 — the Tag scan sort (2026-12-12, pin `11cd443`, version 0.2.25)**
+
+| Step | Command | Result |
+|---|---|---|
+| Derivation (verify-first) | upstream `GuiStorageScanner.findLargestTag`/`compareByTag` + `SortingMode` at `fc1b18a7`, McJtyLib `TagTools` @ `ef393e60`, jar class strings (sha256 `4fe6241d…81e6`), pin `Tags` trait + `native_tags.rs` host impl, prepared-26.3 tag expansion | per-part verdicts cited (`tagsort-11cd443/verify-first.log`); the shipped loop's `break` proved a defect (first HashSet tag, not the largest) and fixed, deviation 31; clones deleted after recording |
+| Red proof (rules) | `cargo test` with `largest_tag` stubbed to the first tag, `sort_found_by_tag` to the Name order and a saved `TAG` reading as `NAME` | **FAILED. 100 passed; 3 failed**, `TEST_EXIT:101` (`tagsort-11cd443/slice27-red.log`) |
+| Runtime + glue tests | `cargo test` (slot, remote forwarded, `BUILD_LOCAL` unset) | **103 passed**, 0 failed, `TEST_EXIT:0` (`slice27-test.log`, `sdk-test.log` refreshed) |
+| Lints | `cargo clippy --all-targets -- -D warnings` (slot, remote forwarded) | `CLIPPY_EXIT:0`, 0 warnings (the first run caught one needless-borrow lint in the new test, fixed) (`slice27-clippy.log`) |
+| Formatting | `rustfmt --edition 2024 --check src/{lib,support,runtime}.rs` (slot, remote forwarded; the formatted tree is the local `rustfmt` pass after the first check's diffs, all in the new code) | `FMT_EXIT:0` (`slice27-fmt.log`) |
+| SDK gate | `cargo horizon-mod check` (`BUILD_LOCAL=1`, local) | `TREE_CHECK_EXIT:0` — *"uses 614 items of the API … Made for 11cd443."* (`slice27-build.log`) |
+| Package | `rm -f Cargo.lock && cargo horizon-mod build`, twice in one slot run (`BUILD_LOCAL=1`, local) | **154,139 B**, SHA-256 `80a44bcd6a343a5f95c9a7a0a6ff800d31dbb5c10c98181cc9148175c80391b4`, **`cmp`-identical** (`slice27-build.log`); README and manifest edited before the build, gate says `package matches the tree` |
+| Package check | `cargo horizon-mod check rftoolsstorage.hmod` | `rftoolsstorage 0.2.25 (native-mod, format native-1/11cd443…/e59da90…, for 26.3)`, **154,139 bytes**, `FILE_CHECK_EXIT:0` (`slice27-build.log`) |
+| Entries | `unzip -l rftoolsstorage.hmod` | **76 files**, no `Cargo.lock` |
+| fits, the pin | `cargo horizon-mod fits … --build 11cd4438…38be` | `11cd443  made for`, `FITS_PIN_EXIT:0` |
+| fits, another build | `cargo horizon-mod fits … --build 0b14f8ac…ca4` | `FITS_OTHER_EXIT:1` — 9 items removed at that build (incl. `Tags::item_tags`, `Tags::name`); correctly refused |
+| launcher build | `BUILD_LOCAL=1 ports/tools/launcher-game.sh build rftoolsstorage` | exit 0 (`native-11cd443-80dca8e93404`, `slice27-launcher-build.log`; attempts 1–2 exit 10 on a concurrent native build's lock, then green) |
+| in game | `build-slot.sh e2e … -- bash tools/e2e.sh` (`CONTROL_GAME=`, `BUILD_LOCAL=1`) | **PASS** + `EXIT:0` (`rftoolsstorage-e2e/e2e-tagsort.log`) — Tag legs parsed (saved `TAG`, exact derived order at 4900, Name differential at 4800, Tag again at 4700, contents candle-before-apple free), every earlier phase green in the same run; the first attempt failed at rig placement west of the platform fill (harness coordinates only, fixed and re-run) |
+| control | the same leg on the Nightly without the package | **FAIL** + `EXIT:1` (`{"error":"unknown item rftoolsstorage:storage_scanner"}`) |
+| selftest | `SELFTEST=tagsort` (asserts the Tag order did NOT happen) | **FAIL** + `EXIT:1` — *"the Tag scan ordered minecraft:candle 3, … so this inverted assertion fails as it must"* |
+| e2e gate | `check-e2e-logs.py rftoolsstorage-e2e --strict` and `check-e2e-logs.py rftoolsstorage --strict` | `logs=90 ok=90` and `logs=11 ok=11`, both exit 0 |
+| slice gate | `check-slice.py rftoolsstorage --strict` | `ok rftoolsstorage: pin, ladder, both verdicts, notes`, exit 0 |
+| package gate | `verify-sdk-package.py rftoolsstorage` | `1/1 package(s) verified`, exit 0 (`package matches the tree`, `103 passed` via refreshed `sdk-test.log`, R9) |
+| recipe types | `check-recipe-types.py rftoolsstorage` | `rftoolsstorage: ok`, exit 0 |
+| skills gate | `check-skills.py --notes ports/rftoolsstorage --strict` | PASS |
+
+Scoped `BUILD_LOCAL=1` (local): horizon-mod check/build/fits, launcher build, e2e legs. Unit/clippy/fmt ran forwarded to the remote slot with `BUILD_LOCAL` unset.
 
 **Slice 26 — the dump module (2026-12-12, pin `11cd443`, version 0.2.24)**
 

@@ -41,8 +41,8 @@ give-from-screen path, which never uses the out slot. `/rftoolsstorage insert
 the player's inventory into those inventories and charges one `rfPerInsert`, but
 **only when the stack went in whole** — a partial insert is free.
 `/rftoolsstorage sort <x> <y> <z> <mode>` is the GUI list's order (`Amount+`,
-`Amount-`, `Mod`, `Name`; `Tag` needs an item's tags, which this build does not
-list), saved with the block. `/rftoolsstorage routable <x> <y> <z> <tx> <ty> <tz>
+`Amount-`, `Mod`, `Tag`, `Name`; `Tag` orders by each kind's largest tag, the
+tag with the most members), saved with the block. `/rftoolsstorage routable <x> <y> <z> <tx> <ty> <tz>
 <on|off>` is the list's per-inventory **star**: only a starred inventory is routed
 into — the tick, a request, a give or an insert — while `scan` still lists every
 inventory in the box. A fresh scanner starts with **nothing** starred (as the jar's
@@ -122,7 +122,7 @@ locked. The visual ghost panel itself is not ported — the pin has no ghost slo
 | `/rftoolsstorage lock <x> <y> <z>` | toggles a storage's lock (the GUI's padlock) |
 | `/rftoolsstorage scan <x> <y> <z> [query]` | what the inventories in the scanner's box hold (the search box's filter when a query is given), and the FE left |
 | `/rftoolsstorage radius <x> <y> <z> <n>` | sets the scanner's radius (1..20) |
-| `/rftoolsstorage sort <x> <y> <z> <mode>` | the scan list's order: `Amount+`, `Amount-`, `Mod`, `Name` (`Tag` is unavailable here), saved with the block |
+| `/rftoolsstorage sort <x> <y> <z> <mode>` | the scan list's order: `Amount+`, `Amount-`, `Mod`, `Tag` (by each kind's largest tag), `Name`, saved with the block |
 | `/rftoolsstorage routable <x> <y> <z> <tx> <ty> <tz> <on\|off>` | stars (or un-stars) an inventory in the box: only starred inventories are routed into |
 | `/rftoolsstorage export <x> <y> <z> <current\|first>` | the list's export choice: `current` exports only into the selected inventory (refusing, not falling through), `first` is the starred walk; saved with the block |
 | `/rftoolsstorage select <x> <y> <z> <tx> <ty> <tz>` | the list's selected row, which `export … current` exports into; saved with the block |
@@ -226,7 +226,7 @@ Evidence and the exact commands: [`VALIDATION.md`](VALIDATION.md).
 ## Layout
 
 ```
-horizon-mod.toml        the only manifest: id, version 0.2.24, api "0.2", side "both",
+horizon-mod.toml        the only manifest: id, version 0.2.25, api "0.2", side "both",
                         capabilities, [native] game/horizon/mixins
 Cargo.toml              one crate; horizon-mod-api from .horizon/sdk
 src/lib.rs              the one #[mod_api::horizon_mod] impl Hooks (register, right_click_block,
