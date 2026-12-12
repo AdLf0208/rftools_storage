@@ -1977,6 +1977,98 @@ pub fn tablet_cycle_line(block: &str, at: [i32; 3], current: usize, total: usize
     )
 }
 
+// --- the dump module (slice 26) -------------------------------------------
+//
+// `DumpModuleItem` is a Screen module for the storage scanner (not a modular
+// storage card): its link is set by using the item on a scanner, its 28 ghost
+// stacks choose which player stacks are "shown", and a click on its screen
+// button injects every shown player stack into the linked scanner
+// (`DumpScreenModule.mouseClick` → `injectStackFromScreen`). This port has no
+// Screen block, so the ghost list and the click ride held-item commands (the
+// crafting grid's and the tablet cycle's precedents); the rules below are the
+// pure part of that behaviour.
+
+/// The jar's dump screen module item (`DumpModuleItem`, registered in
+/// `StorageScannerModule` as `dump_module`).
+pub const DUMP_MODULE: &str = "rftoolsstorage:dump_module";
+
+/// `DumpScreenModule.COLS * ROWS`: the module GUI's ghost stacks (7 by 4).
+pub const DUMP_CELLS: usize = 28;
+
+/// Whether `item` is the dump module.
+#[must_use]
+pub fn is_dump_module(item: &str) -> bool {
+    item == DUMP_MODULE
+}
+
+/// Whether a player stack of `item` is shown by the dump module: upstream's
+/// `isShown` without the tag branch — the item id matches one of the ghost
+/// stacks (`ItemStack.isSameItem` compares items, not components or counts).
+/// An empty ghost cell matches nothing, and an empty stack is never shown.
+#[must_use]
+pub fn dump_is_shown(shows: &[Option<String>], item: &str) -> bool {
+    !item.is_empty() && shows.iter().flatten().any(|ghost| ghost == item)
+}
+
+/// Put `item` in the dump module's ghost cell `cell` (one-based, 1..=28;
+/// `None` clears it), growing the list to [`DUMP_CELLS`] as upstream's fixed
+/// 28 stacks do. Returns false — and changes nothing — outside that range.
+pub fn dump_set_cell(shows: &mut Vec<Option<String>>, cell: usize, item: Option<String>) -> bool {
+    if !(1..=DUMP_CELLS).contains(&cell) {
+        return false;
+    }
+    shows.resize(DUMP_CELLS, None);
+    shows[cell - 1] = item;
+    true
+}
+
+/// Upstream's refusal when the module has no linked scanner position
+/// (`DumpScreenModule.mouseClick`: `BlockPosTools.INVALID`).
+#[must_use]
+pub fn dump_not_linked_line() -> &'static str {
+    "Module is not linked to storage scanner!"
+}
+
+/// The dumped summary: `dumped <item> x<count>, … (<after>/<max> FE)`.
+#[must_use]
+pub fn dump_dumped_line(dumped: &[(String, u32)], after: u32) -> String {
+    let kinds: Vec<String> = dumped
+        .iter()
+        .map(|(item, count)| format!("{item} x{count}"))
+        .collect();
+    format!(
+        "dumped {} ({after}/{SCANNER_MAX_ENERGY} FE)",
+        kinds.join(", ")
+    )
+}
+
+/// The refusal when no shown stack went in: `nothing to dump (<stored>/<max>
+/// FE)`. Upstream is silent here (the stacks simply stay); the port's commands
+/// always answer.
+#[must_use]
+pub fn dump_nothing_line(stored: u32) -> String {
+    format!("nothing to dump ({stored}/{SCANNER_MAX_ENERGY} FE)")
+}
+
+/// The answer a ghost-cell write gives.
+#[must_use]
+pub fn dump_cell_line(cell: usize, item: Option<&str>) -> String {
+    match item {
+        Some(item) => format!("dump cell {cell} shows {item}"),
+        None => format!("dump cell {cell} cleared"),
+    }
+}
+
+/// The answer the matching-tag toggle gives.
+#[must_use]
+pub fn dump_tag_line(on: bool) -> String {
+    if on {
+        "matching tag on".to_owned()
+    } else {
+        "matching tag off".to_owned()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4297,5 +4389,90 @@ mod tests {
             "lock the storage to compact"
         );
         assert_eq!(compact_line(CompactPress::NoModule), "no module to compact");
+    }
+
+    #[test]
+    fn the_dump_module_is_its_own_item_not_a_storage_module() {
+        assert!(is_dump_module("rftoolsstorage:dump_module"));
+        assert!(!is_dump_module("rftoolsstorage:storage_module0"));
+        assert!(!is_dump_module("rftoolsstorage:tablet_scanner"));
+        assert!(!is_dump_module("minecraft:stone"));
+    }
+
+    #[test]
+    fn a_dump_ghost_shows_only_its_own_item_id() {
+        // DumpScreenModule.isShown/isItemEqual: ItemStack.isSameItem — the item
+        // id alone; components and counts of the ghost stack do not matter,
+        // and an empty ghost (upstream's DEFAULT: 28 EMPTY) shows nothing.
+        assert!(!dump_is_shown(&[], "minecraft:stone"));
+        assert!(!dump_is_shown(&[None, None], "minecraft:stone"));
+        let shows = vec![
+            None,
+            Some("minecraft:stone".to_owned()),
+            Some("minecraft:dirt".to_owned()),
+        ];
+        assert!(dump_is_shown(&shows, "minecraft:stone"));
+        assert!(dump_is_shown(&shows, "minecraft:dirt"));
+        assert!(!dump_is_shown(&shows, "minecraft:cobblestone"));
+        assert!(!dump_is_shown(&shows, ""));
+    }
+
+    #[test]
+    fn dump_cells_are_the_guis_twenty_eight_and_clamp() {
+        // createGui builds COLS x ROWS ghost stacks; cells are one-based.
+        let mut shows: Vec<Option<String>> = Vec::new();
+        assert!(dump_set_cell(
+            &mut shows,
+            1,
+            Some("minecraft:stone".to_owned())
+        ));
+        assert_eq!(shows.len(), DUMP_CELLS);
+        assert_eq!(shows[0].as_deref(), Some("minecraft:stone"));
+        assert!(dump_set_cell(
+            &mut shows,
+            28,
+            Some("minecraft:dirt".to_owned())
+        ));
+        assert_eq!(shows[27].as_deref(), Some("minecraft:dirt"));
+        let before = shows.clone();
+        assert!(!dump_set_cell(
+            &mut shows,
+            0,
+            Some("minecraft:stone".to_owned())
+        ));
+        assert!(!dump_set_cell(
+            &mut shows,
+            29,
+            Some("minecraft:stone".to_owned())
+        ));
+        assert_eq!(shows, before, "an out-of-range cell changes nothing");
+        assert!(dump_set_cell(&mut shows, 1, None));
+        assert_eq!(shows[0], None, "clearing a cell empties it");
+    }
+
+    #[test]
+    fn the_dump_lines_name_the_outcome() {
+        assert_eq!(
+            dump_not_linked_line(),
+            "Module is not linked to storage scanner!"
+        );
+        assert_eq!(
+            dump_dumped_line(
+                &[
+                    ("minecraft:stone".to_owned(), 64),
+                    ("minecraft:dirt".to_owned(), 32),
+                ],
+                4960
+            ),
+            "dumped minecraft:stone x64, minecraft:dirt x32 (4960/50000 FE)"
+        );
+        assert_eq!(dump_nothing_line(5000), "nothing to dump (5000/50000 FE)");
+        assert_eq!(
+            dump_cell_line(3, Some("minecraft:stone")),
+            "dump cell 3 shows minecraft:stone"
+        );
+        assert_eq!(dump_cell_line(3, None), "dump cell 3 cleared");
+        assert_eq!(dump_tag_line(true), "matching tag on");
+        assert_eq!(dump_tag_line(false), "matching tag off");
     }
 }

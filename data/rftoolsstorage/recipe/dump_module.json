@@ -1,0 +1,18 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "category": "misc",
+  "key": {
+    "X": "#minecraft:wooden_buttons",
+    "i": "#c:ingots/iron",
+    "r": "minecraft:redstone"
+  },
+  "pattern": [
+    " X ",
+    "rir",
+    " X "
+  ],
+  "result": {
+    "count": 1,
+    "id": "rftoolsstorage:dump_module"
+  }
+}

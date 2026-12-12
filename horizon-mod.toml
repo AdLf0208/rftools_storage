@@ -1,6 +1,6 @@
 id = "rftoolsstorage"
 name = "RFTools Storage"
-version = "0.2.23"
+version = "0.2.24"
 description = """RFTools Storage for Horizon: the modular storage block and the storage scanner. A
 storage module in the storage's card slot sets its capacity (tier 1: 100 slots, one item kind a slot,
 64 a slot), and the block stores nothing until it is locked. A right click opens the storage's own
@@ -58,7 +58,14 @@ keeps the first in the tablet's saved link list, and /rftoolsstorage cycle (cycl
 back) walks that list, wrapping at both ends, so the next right click scans the cycled-to
 scanner. /rftoolsstorage compact <pos> is the modular storage GUI's compact button: a locked storage
 lifts every stack out of its slots and re-inserts them, merging equal stacks into fewer fuller
-slots; an unlocked one refuses and changes nothing. /rftoolsstorage
+slots; an unlocked one refuses and changes nothing. The handheld
+rftoolsstorage:dump_module is the scanner's dump screen module: right-click a storage scanner
+with it held to link it (right-click anything else to clear the link), /rftoolsstorage dump
+<cell> <item> sets one of its 28 ghost cells (minecraft:air clears), /rftoolsstorage dump tag
+<on|off> switches its matching-tag filter, and /rftoolsstorage dump pushes every shown stack
+from the player's inventory into the linked scanner's routable inventories, one rfPerInsert
+per stack that emptied. There is no Screen block here to install it in, so its button, ghost
+list and tag switch ride those held-item commands. /rftoolsstorage
 info|lock
 remain the storage's readout and the operator's lock; every command needs an operator or a player
 within 8 blocks, except a scanner, which belongs to whoever placed it (an operator may always drive

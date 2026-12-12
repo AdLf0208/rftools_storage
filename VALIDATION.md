@@ -2,9 +2,12 @@
 
 Slice 1 (the `modular_storage` block with a tier-1 storage module).
 
-**Version 0.2.23 is the current SDK package (2026-12-12):** one flat `.hmod`, SDK
+**Version 0.2.24 is the current SDK package (2026-12-12):** one flat `.hmod`, SDK
 nightly `11cd4438f756aa5ed1fb90802dfde0cf7a9e38be`, mixins
-`e59da9094f0c2fdda6c627fe9eff22dec6a906f0`. **§0x is slice 24's evidence (the
+`e59da9094f0c2fdda6c627fe9eff22dec6a906f0`. **§0z is slice 26's evidence (the
+dump module)**; **§0y is slice 25's evidence (the
+storage tiers 2–4 and remote module re-derived; no version change)**;
+**§0x is slice 24's evidence (the
 modular storage's compact)**; **§0w is slice 23's evidence (the
 scanner list's ordering controls)**; **§0v is slice 22's evidence (the
 scanner GUI list controls re-derived; no version change)**; **§0u is slice 21's
@@ -31,6 +34,90 @@ history. The 0.2.x `tools/e2e.sh` runs on a launcher-built game
 Every command below ran through `ports/tools/build-slot.sh` (a lease per step);
 in 0.1.0 compile steps forwarded to the second machine and game legs ran locally
 because the script uses `--offscreen`.
+
+## 0z. The dump module — version 0.2.24 (2026-12-12, pin 11cd443)
+
+Slice 26 closes slice 25's next-slice gap (derivation first, deviation 30
+and traps in `notes.md`, "Slice 26"): the jar's `DumpModuleItem` is a
+*screen module for the storage scanner*, not a modular-storage card — its
+shaped recipe (` X /rir/ X `, wooden buttons/iron/redstone) crafts in a
+real table, `useOn` links it to a clicked scanner (anything else clears),
+and its button injects every shown player stack (28 ghost cells by item
+id, plus a common tag when matching-tag is on) into the linked scanner at
+one `rfPerInsert` per emptied stack. Carried as the item + recipe +
+held-item commands (`dump`, `dump <cell> <item>`, `dump tag <on|off>`);
+the Screen install/render/validate stays `blocked(no Screen module
+block)`. Two harness expectations corrected against measured behaviour
+during the slice: the pin's shaped matcher anchors the pattern as
+written (centre column crafts, trimmed column does not), and dirt shares
+a tag with the oak-planks ghost at this pin, so the tag dump takes it too
+(4920 FE after, parsed). Scanner verdicts stand (slice 22); tiers stay
+blocked (slice 25); XNet out.
+
+| Step | Command | Result | Log |
+|---|---|---|---|
+| derivation | jar census (recipe/model/lang/class strings, jar sha256 `4fe6241d…81e6`) + upstream `DumpModuleItem`/`DumpScreenModule`/`injectStackFromScreen` at `fc1b18a7` + pin surface greps | per-part verdicts, cited; the brief's storage-card premise corrected by the artefact; clone deleted after recording | `dumpmodule-11cd443/verify-first.log` |
+| red proof (rules) | `cargo test` with the four dump rules stubbed to the pre-slice behaviour | **FAILED. 96 passed; 4 failed**, `TEST_EXIT:101` | `dumpmodule-11cd443/slice26-red.log` |
+| tests | `cargo test` (slot, remote forwarded, `BUILD_LOCAL` unset) | **101 passed**, 0 failed, `TEST_EXIT:0` (96 + 4 runtime + 1 glue); `sdk-test.log` refreshed | `dumpmodule-11cd443/slice26-test.log` |
+| lints | `cargo clippy --all-targets -- -D warnings` (slot, remote forwarded) | `CLIPPY_EXIT:0`, 0 warnings | `dumpmodule-11cd443/slice26-clippy.log` |
+| format | `rustfmt --edition 2024 --check src/{lib,support,runtime}.rs` (slot, remote forwarded; the formatted tree is the local `rustfmt` pass after the first check's diffs) | `FMT_EXIT:0` | `dumpmodule-11cd443/slice26-fmt.log` |
+| SDK gate | `cargo horizon-mod check` (`BUILD_LOCAL=1`, local) | `TREE_CHECK_EXIT:0` — *"…uses 614 items of the API … Made for 11cd443."* | `dumpmodule-11cd443/slice26-build.log` |
+| package | `rm -f Cargo.lock && cargo horizon-mod build`, twice in one slot run (`BUILD_LOCAL=1`, local) | **152,081 B**, SHA-256 `de205280f487b873d3d27bd37332794925f455fb5b56382827bff98043132d45`, **`cmp`-identical**; README and manifest edited before the build, gate says `package matches the tree` | `dumpmodule-11cd443/slice26-build.log` |
+| package check | `cargo horizon-mod check rftoolsstorage.hmod` | `rftoolsstorage 0.2.24 (native-mod, format native-1/11cd443…/e59da90…, for 26.3)`, **152,081 bytes**, `FILE_CHECK_EXIT:0` | `dumpmodule-11cd443/slice26-build.log` |
+| entries | `unzip -l rftoolsstorage.hmod` | **76 files**, no `Cargo.lock` | `dumpmodule-11cd443/slice26-build.log` |
+| fits, the pin | `cargo horizon-mod fits … --build 11cd4438f756aa5ed1fb90802dfde0cf7a9e38be` | `11cd443  made for`, `FITS_PIN_EXIT:0` | `dumpmodule-11cd443/slice26-build.log` |
+| fits, another build | `cargo horizon-mod fits … --build 0b14f8acfd97fa2c750e42795249dcc981178ca4` | `FITS_OTHER_EXIT:1` — 9 items removed at that build (incl. `Tags::item_tags`, new at this pin); correctly refused | `dumpmodule-11cd443/slice26-build.log` |
+| launcher build | `BUILD_LOCAL=1 ports/tools/launcher-game.sh build rftoolsstorage` | exit 0 (`native-11cd443-e655bb823033`) | `dumpmodule-11cd443/slice26-launcher-build.log` |
+| in game | `build-slot.sh e2e … -- bash tools/e2e.sh` (`CONTROL_GAME=`, `BUILD_LOCAL=1`) | **PASS** + `EXIT:0` — dump legs parsed (recipe result ×1 + ingredients consumed exact, unlinked/gate/range/link/clear/stale refusals, dumped x65 (4960) + birch/dirt tag dump (4920) + 19 FE price refusal, storage readout still `94/6400`), every earlier phase green in the same run | `rftoolsstorage-e2e/e2e-dumpmodule.log` |
+| control | the same leg on the Nightly without the package | **FAIL** + `EXIT:1` (`{"error":"unknown item rftoolsstorage:storage_scanner"}`) | `rftoolsstorage-e2e/e2e-dumpmodule-control.log` |
+| selftest | `SELFTEST=dumpmodule` (asserts the shown stone did NOT dump) | **FAIL** + `EXIT:1` — *"the dump moved minecraft:stone x65 into the chest (Items[0] 64 x minecraft:stone, buffer 4960), so this inverted assertion fails as it must"* | `rftoolsstorage-e2e/e2e-dumpmodule-selftest.log` |
+| e2e gate | `check-e2e-logs.py rftoolsstorage-e2e --strict`; `check-e2e-logs.py rftoolsstorage --strict` | `logs=87 ok=87` and `logs=11 ok=11`, both exit 0 | — |
+| slice gate | `check-slice.py rftoolsstorage --strict` | `ok rftoolsstorage: pin, ladder, both verdicts, notes`, exit 0 | — |
+| package gate | `verify-sdk-package.py rftoolsstorage` | `1/1 package(s) verified`, exit 0 (`package matches the tree`, `101 passed` via refreshed `sdk-test.log`, R9) | — |
+| recipe types | `check-recipe-types.py rftoolsstorage` | `rftoolsstorage: ok`, exit 0 | — |
+| skills gate | `check-skills.py --notes ports/rftoolsstorage --strict` | PASS, exit 0 | — |
+
+Scoped `BUILD_LOCAL=1` steps: `cargo horizon-mod check/build/fits`, the
+launcher build, and the e2e legs. Unit tests, clippy and fmt ran forwarded
+to the remote slot with `BUILD_LOCAL` unset.
+
+## 0y. The storage tiers re-derived — no version change (2026-12-12, pin 11cd443)
+
+Slice 25 closes slice 24's next-slice gap: the storage tiers 2–4 and the
+remote module re-derived at `11cd443` before any code (jar census: tier
+recipes wrap `mcjtylib:copy_components`, module6 has no recipe nor a
+`remote_storage` block id; pin greps in `tiers-11cd443/verify-first.log`).
+Every part stays blocked with its symbol — `blocked(container per block)`
+(tier 2), `blocked(256-slot menu/container cap)` (tiers 3/4),
+`blocked(mcjtylib:copy_components recipe serializer)`,
+`blocked(no remote module link)` — so there is no 0.2.24 and no product
+change: the package rebuilt byte-identical at 0.2.23. The new in-game
+audit phase (`e2e-tiers.log`) parses each tier item's unknown-item refusal
+and the unchanged tier-1 `94/6400` readout, with `SELFTEST=tiers`
+inverting it. Scanner verdicts stand (slice 22); XNet out.
+
+| Step | Command | Result | Log |
+|---|---|---|---|
+| derivation | jar census (recipes/lang/class strings) + `surface.json` + pin source greps | per-part blocked verdicts, cited; clone of upstream source not needed (jar is the artefact) | `verify-first.log` |
+| tests | `cargo test` (slot, remote forwarded, `BUILD_LOCAL` unset) | **96 passed**, 0 failed, `TEST_EXIT:0` (no Rust change this slice) | `slice25-test.log` |
+| lints | `cargo clippy --all-targets -- -D warnings` (slot, remote forwarded) | `CLIPPY_EXIT:0`, 0 warnings | `slice25-clippy.log` |
+| format | `rustfmt --edition 2024 --check src/{lib,support,runtime}.rs` (slot, remote forwarded) | `FMT_EXIT:0` | `slice25-fmt.log` |
+| SDK gate | `cargo horizon-mod check` (`BUILD_LOCAL=1`, local) | **TREE_CHECK_EXIT:0** — *"…uses 602 items of the API … Made for 11cd443."* | `slice25-tree-check.log` |
+| package | `rm -f Cargo.lock && cargo horizon-mod build`, twice in one slot run (`BUILD_LOCAL=1`, local) | **143,750 B**, SHA-256 `a86acbae74d1d936957ede44e8ddcd4c62d3520993a7e2a498b4a9e47cb2c140`, **`cmp`-identical** — byte-identical to 0.2.23, so no new version | `slice25-build.log` |
+| fits, the pin | `cargo horizon-mod fits … --build 11cd4438…38be` | `11cd443  made for`, `FITS_PIN_EXIT:0`; vs `0b14f8a` refused (`FITS_OTHER_EXIT:1`) | `slice25-build.log` |
+| launcher build | `BUILD_LOCAL=1 ports/tools/launcher-game.sh build rftoolsstorage` | exit 0 | `slice25-launcher-build.log` |
+| in game | `build-slot.sh e2e … -- bash tools/e2e.sh` (`CONTROL_GAME=`, `BUILD_LOCAL=1`) | **PASS** + `EXIT:0` — tiers audit legs parsed (module1/2/3/6 unknown-item refusals, counts 0, tier-1 readout still `94/6400`), all earlier phases green same run | `rftoolsstorage-e2e/e2e-tiers.log` |
+| control | the same leg on the Nightly without the package | **FAIL** + `EXIT:1` (`{"error":"unknown item rftoolsstorage:storage_scanner"}`) | `rftoolsstorage-e2e/e2e-tiers-control.log` |
+| selftest | `SELFTEST=tiers` (asserts the tier items ARE carried) | **FAIL** + `EXIT:1` — inverted assertion as required | `rftoolsstorage-e2e/e2e-tiers-selftest.log` |
+| e2e gate | `check-e2e-logs.py rftoolsstorage-e2e --strict`; `check-e2e-logs.py rftoolsstorage --strict` | `logs=84 ok=84` and `logs=11 ok=11`, both exit 0 | — |
+| slice gate | `check-slice.py rftoolsstorage --strict` | `ok rftoolsstorage: pin, ladder, both verdicts, notes`, exit 0 | — |
+| package gate | `verify-sdk-package.py rftoolsstorage` | `1/1 package(s) verified`, exit 0 (`package matches the tree`, `96 passed` via refreshed `sdk-test.log`, R9) | — |
+| recipe types | `check-recipe-types.py rftoolsstorage` | `rftoolsstorage: ok`, exit 0 | — |
+| skills gate | `check-skills.py --notes ports/rftoolsstorage --strict` | PASS, exit 0 | — |
+
+Scoped `BUILD_LOCAL=1` steps: `cargo horizon-mod check/build/fits`, the
+launcher build, and the e2e legs. Unit tests, clippy and fmt ran forwarded
+to the remote slot with `BUILD_LOCAL` unset.
 
 ## 0x. The modular storage's compact — version 0.2.23 (2026-12-12, pin 11cd443)
 

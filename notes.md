@@ -13,7 +13,7 @@ differences, are in [`FINDINGS.md`](FINDINGS.md).
 publishing (ARCHITECTURE.md §8); the port carries the upstream MIT notice in
 [`LICENSE`](LICENSE) and its provenance in [`LICENSE-NOTICE.md`](LICENSE-NOTICE.md).
 
-**Format: the SDK package (2026-11-18), version 0.2.23.** One flat `.hmod` —
+**Format: the SDK package (2026-11-18), version 0.2.24.** One flat `.hmod` —
 `horizon-mod.toml` + `Cargo.toml` + `src/` + `assets/` + `data/` — built by the
 launcher against SDK nightly **`11cd4438f756aa5ed1fb90802dfde0cf7a9e38be`** with
 horizon-mixins **`e59da9094f0c2fdda6c627fe9eff22dec6a906f0`** (see
@@ -40,7 +40,9 @@ horizon-mixins **`e59da9094f0c2fdda6c627fe9eff22dec6a906f0`** (see
 [`## Slice 21`](#slice-21--the-tablet-hotbar-cycle-version-0221),
 [`## Slice 22`](#slice-22--the-scanner-gui-list-controls-re-derived-no-version-change),
 [`## Slice 23`](#slice-23--the-scanner-lists-ordering-controls-version-0222),
-[`## Slice 24`](#slice-24--the-modular-storages-compact-version-0223)).
+[`## Slice 24`](#slice-24--the-modular-storages-compact-version-0223),
+[`## Slice 25`](#slice-25--the-storage-tiers-2--4-and-the-remote-module-re-derived-no-version-change),
+[`## Slice 26`](#slice-26--the-dump-module-version-0224)).
 The retired `.hnmod` container pinned Horizon `1d63e0a5…` / mixins `5a64af93…`;
 `src/runtime.rs` was byte-identical to the retired
 `mixins/rftoolsstorage/runtime.rs` until the 2026-11-18 review fixes gave it the
@@ -198,6 +200,19 @@ The gap list below is the rest of the mod.
    slots) cannot be wired through the container path — and a menu type holds at
    most 256 slots, so tiers 2 and 3 would not fit beside the player's 36 either.
    The runtime carries the whole table and its tests.
+   **Re-derived at `11cd443` (slice 25): both limits stand.** `Registrar::
+   block_container(&BlockKey, ModContainer)` is keyed by the block alone and
+   the ticking table reads that per-block declaration (at most 256 slots);
+   a menu type declares 1..256 own slots (then the player's 36) and names
+   the one menu its container opens. No surface in `surface.json` varies a
+   container or menu per block entity/module — `can_place_item` and
+   `menu_slot_rules` gate admission only. Tier 2's 201 own slots would fit
+   the 256 count but only by declaring 201 for the tier-1 block too (a
+   lookalike beside it); tiers 3/4 exceed the cap outright, and saved
+   `Items` slot numbers are a byte below 256. The tier recipes name the
+   foreign `mcjtylib:copy_components` serializer, which the pin's
+   `recipe_type` leaves unread (our-namespace `CraftingRecipeKind`
+   registration exists but cannot carry inert tier items). See Slice 25.
 5. ~~A break spills the contents as loose drops instead of carrying them in the
    item.~~ **Fixed in slice 4** (0.2.4): a player's break that drops the block moves
    the container's stacks aside before the removal and puts them on the block's own
@@ -307,12 +322,20 @@ None. The two candidates were checked and left alone, on purpose:
   give-from-screen path is slice 8, the insert-from-screen path is slice 9, the
   search filter is slice 10, the sort is slice 11 and the star list is slice 12;
   `Tag` sorting is `blocked(no item-tag enumeration)`.
-- Storage tiers 2-4 (`storage_module1..3`; their recipes need McJtyLib's
-  `mcjtylib:copy_components` recipe type, which the pin does not have), the
-  remote module (`storage_module6`, "DO NOT USE" in the jar's lang) and the
-  remote storage block.
-- The type modules (`generic`/`oredict`), the filter module, the dump module and the
-  storage control module. The **tablet's remote scan screen** is slice 18 (the item opens
+- Storage tiers 2-4 (`storage_module1..3`) and the remote module
+  (`storage_module6`, "DO NOT USE" in the jar's lang): **re-derived at
+  `11cd443` in slice 25** — `blocked(container per block)` (tier 2's 201
+  slots fit the 256 count only as a per-block declaration, which would
+  falsify tier 1), `blocked(256-slot menu/container cap)` for tiers 3/4,
+  `blocked(mcjtylib:copy_components recipe serializer)` for their jar
+  recipes (foreign namespace, unread at the pin), and
+  `blocked(no remote module link)` for `storage_module6` (no recipe, no
+  remote-storage block id, no pin link surface). The remote storage block
+  likewise stays out. See Slice 25.
+- The type modules (`generic`/`oredict`), the filter module and the
+  storage control module. (The **dump module** is slice 26: item, recipe,
+  link, ghost list, tag switch and dump button carried; the Screen block it
+  installs in upstream stays `blocked(no Screen module block)` — Slice 26.) The **tablet's remote scan screen** is slice 18 (the item opens
   a real menu with the paid scan reply in its title and rows) and its **linked-block
   readback** is slice 20 (`/rftoolsstorage tablet <pos>` writes the link; a far right
   click scans the linked cell once, a stale link refuses); what stays out is its own
@@ -4169,6 +4192,34 @@ pattern), and the merge rule is the runtime's existing insert walk.
     arithmetic. The button's surface is the command, as every other GUI
     control in this port (the pin's fixed slot layout has no button to
     press; the name is the GUI's own `CMD_COMPACT`).
+30. **The dump module rides held-item commands; there is no Screen to install
+    it in** (slice 26). Upstream's `dump_module` is an RFToolsBase *screen
+    module*: it installs in a Screen block, is drawn there (label text and
+    colour), and its button fires from a screen click at `x >= 5`. This port
+    has no Screen block and the pin has no screen-module surface
+    (`surface.json`: 0 `ScreenModule` hits), so the install/render/validate
+    parts are `blocked(no Screen module block)`. What is carried is the
+    module's own behaviour in this port's command convention (slices 8, 9,
+    15, 21): the link write on a scanner right-click (the tablet's
+    `custom_data` shape), the 28 ghost cells and the matching-tag switch as
+    `/rftoolsstorage dump` forms on the held item, and the click's effect —
+    inject every shown player stack into the linked scanner — as
+    `/rftoolsstorage dump`, reusing the insert walk and its charge rule
+    exactly. Upstream's `validate()` distance (≤64 from the *screen*) has no
+    screen to measure from; the trigger instead runs the dispatcher's
+    scanner gate (`may_touch`: owner or operator) at the linked cell.
+    The label/colour GUI fields and the screen's RF-per-tick draw
+    (`dumpRFPerTick`, default 0) are screen-only and stay out with the
+    blocked part. Two re-derivations fall out of the gate: the pin's shaped
+    matcher anchors a pattern *as written* — the jar-faithful
+    `" X "/"rir"/" X "` crafts at the centre column (cells 101/107) and not
+    at the trimmed column 0 (measured, slice 26 probe); and
+    `Tags::item_tags` exists at `11cd443` (it is in the fits-other refusal
+    list against `0b14f8a`), so the matching-tag check is carried through
+    `host.tags()` — slice 11's `Tag` sort verdict
+    (`blocked(no item-tag enumeration)`, runtime.rs `SortingMode::
+    available`) predates that surface and wants re-deriving as its own
+    slice, which this one flags but does not do.
 
 **Changelog (0.2.23).** New `/rftoolsstorage compact <pos>` command: the
 modular storage GUI's compact button over its hundred slots. A locked
@@ -4242,26 +4293,301 @@ All earlier phases pass in the same run.
    `.is_ok()` on the transaction, not a nested `is_ok_and` — the nested
    form is a compile error the first build caught.
 
+## Slice 25 — the storage tiers 2–4 and the remote module re-derived (no version change)
+
+This slice closes slice 24's `### Next slice`: *"The **storage tiers 2–4 and
+the remote module re-derived at `11cd443`** — carried since slice 1 as
+`blocked(container per block)` (deviation 4) and
+`blocked(copy_components recipe type)` for their recipes. Re-derive both
+limits at this pin first (copy_components census + recipe-type gate; whether
+a 200/300-slot container/menu now binds beside the card slot and the
+player's 36), then carry whichever tier the pin expresses."* The gate ran
+first (evidence: `ports/_shared/evidence/rftoolsstorage/tiers-11cd443/
+verify-first.log`: jar census of `rftoolsstorage-1.21-6.0.5.jar`, sha256
+`4fe6241d…81e6`, plus per-part pin greps against `surface.json` and the
+`11cd443` sources). **Both limits stand, per part below — audit-only
+complete result.** No code or content changes; the package stays **0.2.23**
+(143,750 B, sha256 `a86acbae…c140`, rebuild byte-identical), and the new
+in-game audit phase proves the boundary is observable. Slice 22's verdicts
+stand (scanner compact/cycle/visible-size `blocked(no list widget)`; XNet
+out).
+
+**Pin:** Horizon `11cd4438f756aa5ed1fb90802dfde0cf7a9e38be`, horizon-mixins
+`e59da9094f0c2fdda6c627fe9eff22dec6a906f0`, mod API 0.2, game 26.3.
+
+### Jar census (tiers 2–4 + remote, cited)
+
+- Items `storage_module1..3` and `storage_module6` exist in the jar (item
+  models + `storagemodule1/2/3/6.png` textures; `ModularStorageModule`
+  registers `STORAGE_MODULE0..3,6`; lang: "Tier 2/3/4 Storage Module",
+  "Remote Storage Module (DO NOT USE)"). `StorageModuleItem.MAXSIZE =
+  {100, 200, 300, 500, 0, 0, -1}` (runtime table, slice 1): tiers 2–4 are
+  200/300/500 slots, remote is −1.
+- Recipes (8 in the jar): `storage_module1` is
+  `mcjtylib:copy_components` wrapping a shaped recipe (` C / gXg / qrq`,
+  X = `storage_module0`, gold ingots); `storage_module2` the same wrapper
+  (X = module1, gold/quartz/redstone blocks); `storage_module3` the same
+  (X = module2, diamond blocks + `rftoolsbase:infused_diamond`).
+  `storage_module0` is a plain `minecraft:crafting_shaped` (carried since
+  slice 2). **No recipe file names `storage_module6` or a remote block**;
+  no class contains a `remote_storage` block id (the `overlayamount_remote*`
+  models ride on the modular storage's blockstate). The remote module's
+  class strings are `isRemoteModule`, `remoteid`, `STORAGE_REMOTE`.
+
+### Per-part pin verdicts (gate first, cited)
+
+| Part | Verdict at `11cd443` |
+|---|---|
+| Tier 2 container/menu (200 storage + card = 201 own slots, then the player's 36) | **blocked(container per block)** — `Registrar::block_container(&BlockKey, ModContainer)` declares once per block; `native_block_entity_container` reads the per-block declaration when the ticking table is built; `ModContainer.menu` is one `Option<String>`. 201 fits the 256 count, but only as the block's declaration for every instance: a tier-1 block would gain 101 slots (hopper faces/inputs and a 201-slot menu beside its 100-slot grid). No `surface.json` entry varies slot count per block entity or module (`can_place_item`/`menu_slot_rules` gate admission only; `block_entity_tick` keeps the container's count) |
+| Tiers 3/4 container/menu (301 / 501 own slots) | additionally **blocked(256-slot menu/container cap)** — a menu type declares "its container's slot count (1 to 256)" and the container table is "at most 256 slots" (`11cd443` docs/source, in `verify-first.log`); saved `Items` slot numbers also read as a byte below 256 |
+| Tier 2–4 recipes (`mcjtylib:copy_components`) | **blocked(mcjtylib:copy_components recipe serializer)** for the jar files as written — `recipe_type()` resolves a foreign, unregistered serializer to `Reading::Unread` ("a file none takes is dropped by the loader"), and `register_crafting_recipe_serializer` refuses foreign namespaces at startup, so this mod cannot register McJtyLib's id. The pin's own-namespace `CraftingRecipeKind` registration (precedents: `rftoolsutility`, `pocketstorage`) could re-home a rewritten copy under `rftoolsstorage:` — not done: without the container it would ship inert tier items, the lookalike this slice must not build |
+| Remote module (`storage_module6`, MAXSIZE −1) + remote storage block | **blocked(no remote module link)** — no recipe and no block id in the jar to carry, and no pin surface persists an item-to-remote-block module link (`menu_links` lends containers to an open menu, per open, not per module). The scanner tablet's remote scan (slices 18–21) is a different family and is unchanged |
+
+Deviation 4 above is updated with these verdicts. The pure runtime already
+carries the table (`TIER_SLOTS`, `module_tier` accepts 1–3) — it stays,
+untouched, as slice 1 left it: a future pin that grows a per-instance
+container re-verifies from there.
+
+### In game (`ports/_shared/evidence/rftoolsstorage-e2e/`)
+
+| Leg | Log | Verdict |
+|---|---|---|
+| default, the launcher-built 0.2.23 package | `e2e-tiers.log` | **PASS** + `EXIT:0` |
+| control (the same Nightly without the package) | `e2e-tiers-control.log` | **FAIL** + `EXIT:1` (`{"error":"unknown item rftoolsstorage:storage_scanner"}`) |
+| `SELFTEST=tiers` (also `TIERS_SELFTEST=1`) | `e2e-tiers-selftest.log` | **FAIL** + `EXIT:1` — asserts the tier items ARE carried |
+
+The new legs (lines in `e2e-tiers.log`): `ctl give` refuses each of
+`storage_module1/2/3/6` with a parsed `{"error":"unknown item …"}` and the
+player's parsed count stays 0 for each; the compact rig's readout still
+parses `94/6400 minecraft:stone locked` (tier-1 capacity, not a lifted
+12800). The inverted selftest asserts the tiers are carried and fails on
+that parsed evidence. All earlier phases, compact included, pass in the
+same run (`e2e-tiers.log`).
+
+### Coverage (the families this slice changes)
+
+| Family | State |
+|---|---|
+| tiers 2–4 items (`storage_module1..3`) | **blocked(container per block)** (tier 2) / **blocked(256-slot menu/container cap)** (tiers 3/4) — census + pin greps in `verify-first.log`; unknown-item refusal parsed in game (`e2e-tiers.log`) |
+| tiers 2–4 recipes | **blocked(mcjtylib:copy_components recipe serializer)** — jar patterns cited in `verify-first.log`; no recipe file carried, so nothing crafts inertly |
+| remote module (`storage_module6`) / remote storage block | **blocked(no remote module link)** — jar has neither recipe nor block id; give refusal parsed in game |
+| tier 1 (`storage_module0`, 100 slots) | **tested** — unchanged; readout `94/6400` parsed after the audit phase, all slice 2–24 phases green same run |
+| everything slices 0–24 carried | **unchanged and re-proved** — full e2e leg re-run; package byte-identical (143,750 B, `a86acbae…c140`) |
+
+### Traps this slice paid for
+
+1. **`launcher-game.sh env` exports `CONTROL_GAME`.** The first "default"
+   run after `eval "$(… env …)"` became a control leg (`FAIL` + `EXIT:1`,
+   no package) until `CONTROL_GAME=` was set empty, as slice 24's table
+   records. The environment variable, not the harness, chose the game.
+2. **The gate is the deliverable; the legs prove the gate did not drift.**
+   With no product change there is no red-first unit test (the rules under
+   test — tier table, card acceptance — are slice 1's and still green at
+   96); the fail-capable evidence is the parsed refusal + `SELFTEST=tiers`
+   inversion, exactly as slice 22 recorded its re-derivation.
+
 ### Next slice
 
-The **storage tiers 2–4 and the remote module re-derived at `11cd443`** —
-the families the gaps have carried since slice 1 as
-`blocked(container per block)` (deviation 4: the container is declared
-once per block, the menu type holds at most 256 slots) and, for their
-recipes, `blocked(copy_components recipe type)` (McJtyLib's recipe type
-the pin did not have). Re-derive both limits at this pin first (the
-`copy_components` census over the SDK and the recipe-type gate; whether
-a 200- or 300-slot container/menu now binds, with the card slot and the
-player's 36 beside it), then carry whichever tier the pin now expresses.
-The concrete assertion if tier 2 proves expressible: a
-`storage_module1` crafts in a real crafting table (result ×1 reaching
-the inventory, ingredients consumed), installs into a storage and lifts
-its capacity to 200 slots parsed from the readout — and if the limits
-stand, the slice records `blocked(<symbol>)` per piece with the pin
-evidence instead of building a lookalike beside the tier-1 block. The
-scanner GUI's compact/cycle/visible-size stay
+The **dump module** (`dump_module`) — a jar family whose recipe is a plain
+`minecraft:crafting_shaped` (button/iron/redstone, no foreign type):
+derive its upstream semantics first (the jar's `DumpModuleItem` and how a
+modular storage uses it), then carry whichever part the pin expresses as
+item + install behaviour over the storage's slots. The concrete assertion
+if it lands: `dump_module` crafts in a real crafting table (result ×1
+parsed in the inventory, ingredients consumed) and its derived in-storage
+effect is parsed from the readout/`Items`. If the derivation shows it
+needs an absent surface, record `blocked(<symbol>)` with citations instead
+of an inert item. Standing rule first at every new pin: re-verify the
+tier verdicts above (a per-instance container is the missing symbol).
+The scanner GUI's compact/cycle/visible-size stay
 `blocked(no list widget)` (slice 22), and the XNet access settings stay
-out (no XNet at the pin).
+out.
+
+## Slice 26 — the dump module (version 0.2.24)
+
+This slice closes slice 25's `### Next slice`: *"The **dump module**
+(`dump_module**) — a jar family whose recipe is a plain
+`minecraft:crafting_shaped` (button/iron/redstone, no foreign type): derive
+its upstream semantics first (the jar's `DumpModuleItem` and how a modular
+storage uses it), then carry whichever part the pin expresses as item +
+install behaviour over the storage's slots."* The derivation ran first
+(evidence: `ports/_shared/evidence/rftoolsstorage/dumpmodule-11cd443/
+verify-first.log`: jar census verbatim recipe/model/lang/class strings,
+upstream `DumpModuleItem.java`/`DumpScreenModule.java`/
+`DumpClientScreenModule.java`/`StorageScannerModule.java`/
+`StorageScannerConfiguration.java` and `StorageScannerTileEntity.java:266-314`
+at `fc1b18a7`, plus pin surface greps). **The artefact corrects the
+proposal's premise: the dump module is not a modular-storage card at all.**
+It is a *screen module for the storage scanner* — installed upstream in an
+RFToolsBase Screen block — and its effect dumps the **player's** shown
+stacks **into the linked scanner's** routable inventories. There is no
+install-into-storage behaviour to port. The clone
+(`/tmp/opencode/rfsdump-up`, never in the tree) was deleted after these
+findings were recorded.
+
+**Pin:** Horizon `11cd4438f756aa5ed1fb90802dfde0cf7a9e38be`, horizon-mixins
+`e59da9094f0c2fdda6c627fe9eff22dec6a906f0`, mod API 0.2, game 26.3.
+**Version 0.2.24.**
+
+### Derivation (DumpModuleItem exact semantics, cited)
+
+| Piece | Upstream at `fc1b18a7` | Verdict |
+|---|---|---|
+| Item | `DumpModuleItem extends GenericModuleItem`, `durability(1)` (`DumpModuleItem.java:33-37`); registered `dump_module` in the scanner tab (`StorageScannerModule.java:59`); lang "Dump Screen Module" | **carried** — horizon item (stick template, `max_stack_size` 1, the modules' shape; the durability/power-use of `GenericModuleItem` is screen machinery, deviation 30) |
+| Recipe | jar `data/rftoolsstorage/recipe/dump_module.json`: `minecraft:crafting_shaped`, ` X /rir/ X `, X = `#minecraft:wooden_buttons`, i = `#c:ingots/iron`, r = redstone, result ×1 | **carried** — own-namespace shaped recipe, jar pattern/keys verbatim in the port's shorthand; both tags resolve at the pin (#c synthesized in `native_tags.rs:214`, wooden_buttons in the prepared 26.3 tag) |
+| Link | `useOn` (`:127-149`): clicked block entity `instanceof IStorageScanner` → `setPositionInModule(stack, dimension, pos, name)` + client "Storage module is set to block '…'"; else `clearPositionInModule` + "Storage module is cleared". Returns SUCCESS, no sneak test in the class | **carried** — main-hand `right_click_block` with the module held, before the storage click (a modular-storage click therefore *clears*, upstream's else-branch); the cell rides the held stack's `minecraft:custom_data` (`rftoolsstorage.dump_scanner`, the tablet link's shape), block id where upstream prints the readable name |
+| Ghost shown list | `createGui` (`:107-123`): 7×4 ghost stacks into `DumpScreenModule.stacks[28]` (the module component `rftoolsstorage:module_dump_data`, `StorageScannerModule.java:79-83`); `isShown` matches by `ItemStack.isSameItem` (item id only) | **carried** — held-item `custom_data` (`dump_shows`, 28 item ids) written by `/rftoolsstorage dump <cell> <item>` (`minecraft:air` clears), the crafting grid's ghost-cell precedent; upstream's DEFAULT (28 empty) dumps nothing |
+| Matching-tag filter | `matchingTag` GUI toggle; `isShown` then also matches when the stack's item shares any tag with a ghost item's (`hasCommonTag(TagTools.getTags(ghost))`, `DumpScreenModule.java:108-113`) | **carried** — `/rftoolsstorage dump tag <on\|off>`; the check runs through `host.tags().item_tags` at `11cd443` (re-derived, deviation 30); default off is upstream's DEFAULT |
+| Dump effect | `mouseClick` (`:126-150`): not linked (`INVALID` pos) → red "Module is not linked to storage scanner!"; scanner gone → silent empty; button area (`x >= 5`) → every player slot whose stack `isShown` goes through `injectStackFromScreen`, remainder back in its slot. That call (`StorageScannerTileEntity.java:266-281`): `< rfPerInsert` → "Not enough power to insert items!", unchanged; no routable inventory → "There are no routable inventories!"; else the inject walk, charging one `rfPerInsert` **only when the stack emptied** | **carried** — `/rftoolsstorage dump` on the held module (the button's command substitute, slices 8/9/21): the same walk (`insert_to_inventories`), the same per-stack power gate and charge-only-when-emptied rule (`runtime::insert_charge`), the same refusals in the port's reply shapes. Unlinked answers upstream's exact line; a stale link answers the tablet's `not a storage scanner` line |
+| Screen install / render / validate / label / colour / RF-per-tick | the module installs in an RFToolsBase Screen block: `codec()`/`streamCodec()`/`componentType()` (`:61-84`), client render of the label button (`DumpClientScreenModule.java`), `validate()` active within 64 blocks of the screen (`DumpScreenModule.java:80-97`), `getRfPerTick()` = `dumpRFPerTick` (default 0, `StorageScannerConfiguration.java:46-49`) | **blocked(no Screen module block)** — no Screen block or `IScreenModule` dispatch exists at the pin (`surface.json` 0 hits) or in this port; the label/colour and per-tick draw are screen-only |
+
+### What the slice does
+
+- **Content**: `dump_module` as a horizon item (stick template, one a
+  stack), its jar model (`item/handheld`, `dumpmoduleitem` texture carried
+  from the jar), lang lines from the jar, a creative-tab entry, and the
+  shaped recipe above.
+- **Pure rules** (`runtime.rs`, slice 26 section): `DUMP_MODULE`,
+  `DUMP_CELLS` (28), `is_dump_module`, `dump_is_shown` (exact item id, the
+  tag branch being the glue's `host.tags()` answer ORed in),
+  `dump_set_cell` (one-based 1..=28, clearing included), and the reply
+  lines (`dump_not_linked_line` upstream's exact refusal,
+  `dump_dumped_line`, `dump_nothing_line`, `dump_cell_line`,
+  `dump_tag_line`).
+- **Glue** (`support.rs`): `dump_state`/`dump_patch` (the held stack's
+  `custom_data` round trip, the tablet patch's shape),
+  `dump_edit_held` (the tablet link write's gate), `dump_cell_readout`,
+  `dump_tag_readout`, `dump_trigger_readout` (the click's loop: shown
+  stacks in player-slot order, per-stack power gate, the insert walk in
+  one transaction per stack, the energy merged per emptied stack),
+  `dump_link_click` in `right_click_block` ahead of the storage click, and
+  the three `dump` command forms handled before the `<pos>` gate like
+  `cycle` (the trigger runs `may_touch` at the linked scanner itself).
+
+**Changelog (0.2.24).** The dump module (`rftoolsstorage:dump_module`):
+its jar shaped recipe (wooden button, iron, redstone) now crafts in a
+real crafting table, and the module itself works as the scanner's dump
+screen module minus the screen. Right-click a storage scanner with it
+held to link it (any other block clears the link); `/rftoolsstorage dump
+<cell> <item>` sets one of its 28 ghost cells (its shown stacks) and
+`/rftoolsstorage dump tag <on|off>` switches matching by common item
+tag; `/rftoolsstorage dump` then pushes every shown stack from the
+player's inventory into the linked scanner's routable inventories, one
+rfPerInsert charged per stack that emptied, the rest staying with the
+player. An unlinked module, a stale link, an empty ghost list and a
+low buffer each refuse with the refusal parsed in game, and the dump
+button touches no modular storage.
+
+### Red → green
+
+Four runtime rules were written first and stubbed to the pre-slice
+behaviour (`is_dump_module` false, `dump_is_shown` false, `dump_set_cell`
+refusing, lines empty) and the suite run **before** implementing them
+(`dumpmodule-11cd443/slice26-red.log`): `96 passed; 4 failed`,
+`TEST_EXIT:101`. Green: **101 passed** (96 + 4 runtime + 1 glue),
+`CLIPPY_EXIT:0`, `FMT_EXIT:0`.
+
+### In game (`ports/_shared/evidence/rftoolsstorage-e2e/`)
+
+| Leg | Log | Verdict |
+|---|---|---|
+| default, the launcher-built 0.2.24 package | `e2e-dumpmodule.log` | **PASS** + `EXIT:0` |
+| control (the same Nightly without the package) | `e2e-dumpmodule-control.log` | **FAIL** + `EXIT:1` (`{"error":"unknown item rftoolsstorage:storage_scanner"}`) |
+| `SELFTEST=dumpmodule` (also `DUMP_SELFTEST=1`) | `e2e-dumpmodule-selftest.log` | **FAIL** + `EXIT:1` — asserts the shown stone did NOT dump |
+
+The new legs (lines in `e2e-dumpmodule.log`): `recipe give` names the
+loaded recipe; in a real crafting table the pattern ` X /rir/ X ` at its
+written columns (buttons 101/107, redstone 103/105, iron 104 — the pin's
+matcher anchors the pattern as written, deviation 30) makes
+`rftoolsstorage:dump_module x1` parsed from the result slot, and taking it
+leaves the inventory at dump_module 1, oak_button 0, iron_ingot 1,
+redstone 0 (2 of each given). Unlinked, `/rftoolsstorage dump` answers
+`rftoolsstorage:dump_module: Module is not linked to storage scanner!`;
+a ghost write with stone held answers `hold a
+rftoolsstorage:dump_module to set its dump cell`; cell 29 answers the
+1-to-28 refusal; cell 1 = stone answers `dump cell 1 shows
+minecraft:stone`. A right-click on the scanner links it (the dump below
+is the functional proof). With 65 stone (the ghost leg's one plus 64) and
+32 dirt in the player's inventory, `dump` answers
+`rftoolsstorage:storage_scanner: dumped minecraft:stone x65 (4960/50000
+FE)` — the chest's `Items[0]` parses stone ×64 (total 65 with the carried
+1), the buffer parsed 5000 → 4960 (two `rfPerInsert` charges: the 65 were
+two stacks — the ghost leg's 1 and the 64 — and upstream charges per
+emptied stack), the player's stone 0 and dirt still 32. Clearing cell 1
+then dumps nothing (`nothing to dump (4960/50000 FE)`, chest unchanged).
+With cell 1 = oak_planks and `dump tag on` (`matching tag on`), the
+player's 16 birch planks dump under the common `#minecraft:planks` tag —
+and the 32 dirt dumps with them, measured: dirt shares a tag with the
+oak-planks ghost at this pin, so upstream's common-tag rule takes it too
+(`dumped minecraft:birch_planks x16, minecraft:dirt x32 (4920/50000 FE)`,
+birch parsed in the chest's `Items[2]`); `dump tag off` makes the next
+8 birch stay (`nothing to dump (4920/50000 FE)`).
+At 19 FE with birch shown the dump answers `not enough power for 8
+minecraft:birch_planks: costs 20, have 19/50000 FE` and moves/charges
+nothing. A right-click on the chest clears the link (the next dump
+answers the not-linked line again); relinked, the scanner broken to
+stone makes the dump answer `minecraft:stone: not a storage scanner`
+with the player's stack unmoved. Throughout, the compact rig's modular
+storage still reads `94/6400 minecraft:stone locked` — the dump module
+never installs in or touches a modular storage. The inverted selftest
+asserts the shown stone did NOT dump. All earlier phases pass in the same
+run.
+
+### Coverage (the families this slice changes)
+
+| Family | State |
+|---|---|
+| `dump_module` item + `minecraft:crafting_shaped` recipe (result ×1, ingredients consumed exact) | **tested** — real crafting table (result slot parsed, shift-take, inventory counts 1/0/1/0) |
+| link set on scanner right-click / clear on any other block (upstream `useOn`) | **tested** — set proved functionally by the dump at the linked scanner; clear by the chest click → not-linked refusal parsed. The action-bar wording is echoed from chat when present but not asserted (the functional proof is) |
+| ghost cells (28, item-id match, clear with air, out-of-range refusal, held-module gate) | **tested** — cell write/clear/range/gate replies parsed; shown-vs-unshown differential in game (stone dumps, dirt stays) |
+| matching-tag filter (common tag via `Tags::item_tags` at `11cd443`) | **tested** — birch under an oak ghost dumps with the tag on (and the dirt, which shares a tag with the ghost at this pin, dumps too — measured); birch stays with the tag off; falls back to exact-only when the tags service answers `None` (by construction) |
+| dump effect: per-stack power gate, routable check, charge only when emptied, remainder stays | **tested** — 5000 → 4960 for the two emptied stone stacks (65 in two stacks, charged per stack as upstream does); 19 FE refusal line parsed with chest/player/buffer unchanged. Partial (not-emptied) stacks are free by the shared `insert_charge` rule (slice 9's tested leg); no partial dump leg is added here |
+| stale link (linked scanner gone) | **tested** — `minecraft:stone: not a storage scanner` parsed, nothing moved |
+| unlinked module | **tested** — upstream's exact refusal line parsed, before and after the clear click |
+| modular storage untouched by the dump module | **tested** — compact rig readout `94/6400` parsed after the legs; card refusal is the unit rule (`card_accepts` false for `dump_module`, carried since slice 3) |
+| Screen install/render/validate/label/colour/RF-per-tick, `GenericModuleItem` durability/power-use | **not ported** — `blocked(no Screen module block)` (deviation 30); `validate()`'s ≤64-from-screen has no screen to measure from, the trigger gates on `may_touch` instead |
+| `Tag` scan sort (`SortingMode::Tag`) | **still blocked in code** — `Tags::item_tags` exists at `11cd443` (this slice's re-derivation), so slice 11's `blocked(no item-tag enumeration)` wants its own re-derivation slice (deviation 30) |
+
+### Traps this slice paid for
+
+1. **The proposal's premise was wrong, and the jar corrected it.** Slice
+   25's next-slice text (and the brief's first guess) treated the dump
+   module as a modular-storage card whose effect empties a storage. The
+   jar's classes place it under `modules/scanner/items/` as a screen
+   module for the *scanner*, dumping the *player's* stacks *into* the
+   scanner's inventories. Deriving before coding is what kept this slice
+   from shipping a storage-card lookalike with a fabricated effect.
+2. **The pin's shaped matcher anchors the pattern as written.** The
+   jar-faithful ` X /rir/ X ` placed at the trimmed column (buttons in
+   cells 100/107) crafted nothing; at the written centre column (101/107)
+   it crafts (measured in the slice-26 probes: cells filled identically,
+   result slot empty vs `dump_module x1`). The recipe file stays
+   verbatim; only the harness placement follows the pin. `storage_module0`'s
+   pattern has always been placed at its written columns, which is why
+   that recipe never exposed this.
+3. **`Tags::item_tags` is new at this pin.** It appears in the
+   `fits`-other refusal list (absent at `0b14f8a`), and slice 11's runtime
+   comment ("no way to list an item's tags") predates it. The dump's tag
+   branch uses it; the `Tag` sort's verdict is flagged for its own
+   re-derivation rather than silently flipped inside this slice.
+
+### Next slice
+
+The **`Tag` scan sort re-derived at `11cd443`** — slice 11 left
+`SortingMode::Tag` as `blocked(no item-tag enumeration)` (the GUI's
+"largest tag" order, `GuiStorageScanner.findLargestTag`), but this
+slice's gate measured `Tags::item_tags(ItemKey) -> Option<Vec<TagKey>>`
+in the pin's surface (present at `11cd443`, refused by `fits` against
+`0b14f8a`): first prove in game that `item_tags` answers at this pin
+(a `scan` ordered by `Tag` over kinds with distinct largest tags, the
+reply parsed), then carry whichever order upstream's `findLargestTag`
+computes (largest tag by the GUI's own rule, read from the jar/source
+first) or record the remaining symbol with citations. Standing rule
+first at every new pin: re-verify the tier verdicts (a per-instance
+container is the missing symbol, slice 25) and the dump module's
+`blocked(no Screen module block)` (a Screen-module surface is the
+missing symbol). The scanner GUI's compact/cycle/visible-size stay
+`blocked(no list widget)` (slice 22); XNet access settings stay out.
 
 ## Verification
 
@@ -4270,6 +4596,56 @@ Skills: superpowers/using-superpowers, writing-plans, test-driven-development, s
 Full evidence in [`VALIDATION.md`](VALIDATION.md); the e2e logs are in
 `ports/_shared/evidence/rftoolsstorage-e2e/` (the game legs) and
 `ports/_shared/evidence/rftoolsstorage/` (the ladder, package and fits).
+
+**Slice 26 — the dump module (2026-12-12, pin `11cd443`, version 0.2.24)**
+
+| Step | Command | Result |
+|---|---|---|
+| Derivation (verify-first) | jar census (recipe/model/lang/class strings, jar sha256 `4fe6241d…81e6`) + upstream `DumpModuleItem`/`DumpScreenModule`/`injectStackFromScreen` at `fc1b18a7` + pin surface greps (`dumpmodule-11cd443/verify-first.log`) | per-part verdicts cited; the brief's storage-card premise corrected by the artefact (screen module for the scanner); Screen install `blocked(no Screen module block)`; clone deleted after recording |
+| Red proof (rules) | `cargo test` with the four dump rules stubbed to the pre-slice behaviour | **FAILED. 96 passed; 4 failed**, `TEST_EXIT:101` (`dumpmodule-11cd443/slice26-red.log`) |
+| Runtime + glue tests | `cargo test` (slot, remote forwarded, `BUILD_LOCAL` unset) | **101 passed**, 0 failed, `TEST_EXIT:0` (`slice26-test.log`, `sdk-test.log` refreshed) |
+| Lints | `cargo clippy --all-targets -- -D warnings` (slot, remote forwarded) | `CLIPPY_EXIT:0`, 0 warnings (`slice26-clippy.log`) |
+| Formatting | `rustfmt --edition 2024 --check src/{lib,support,runtime}.rs` (slot, remote forwarded; the formatted tree is the local `rustfmt` pass after the first check's diffs) | `FMT_EXIT:0` (`slice26-fmt.log`) |
+| SDK gate | `cargo horizon-mod check` (`BUILD_LOCAL=1`, local) | `TREE_CHECK_EXIT:0` — *"uses 614 items of the API … Made for 11cd443."* (`slice26-build.log`) |
+| Package | `rm -f Cargo.lock && cargo horizon-mod build`, twice in one slot run (`BUILD_LOCAL=1`, local) | **152,081 B**, SHA-256 `de205280f487b873d3d27bd37332794925f455fb5b56382827bff98043132d45`, **`cmp`-identical** (`slice26-build.log`); README and manifest edited before the build, gate says `package matches the tree` |
+| Package check | `cargo horizon-mod check rftoolsstorage.hmod` | `rftoolsstorage 0.2.24 (native-mod, format native-1/11cd443…/e59da90…, for 26.3)`, **152,081 bytes**, `FILE_CHECK_EXIT:0` (`slice26-build.log`) |
+| Entries | `unzip -l rftoolsstorage.hmod` | **76 files**, no `Cargo.lock` |
+| fits, the pin | `cargo horizon-mod fits … --build 11cd4438…38be` | `11cd443  made for`, `FITS_PIN_EXIT:0` |
+| fits, another build | `cargo horizon-mod fits … --build 0b14f8ac…ca4` | `FITS_OTHER_EXIT:1` — 9 items removed at that build (incl. `Tags::item_tags`, new at this pin); correctly refused |
+| launcher build | `BUILD_LOCAL=1 ports/tools/launcher-game.sh build rftoolsstorage` | exit 0 (`native-11cd443-e655bb823033`, `slice26-launcher-build.log`) |
+| in game | `build-slot.sh e2e … -- bash tools/e2e.sh` (`CONTROL_GAME=`, `BUILD_LOCAL=1`) | **PASS** + `EXIT:0` (`rftoolsstorage-e2e/e2e-dumpmodule.log`) — dump legs parsed (recipe ×1 + ingredients consumed exact, unlinked/gate/range refusals, link → dumped x65 (4960), cleared-cell nothing, tag-on birch+dirt dump (4920), tag-off nothing, 19 FE price refusal, clear-link + stale-link refusals, storage readout still `94/6400`), every earlier phase green in the same run |
+| control | the same leg on the Nightly without the package | **FAIL** + `EXIT:1` (`{"error":"unknown item rftoolsstorage:storage_scanner"}`) |
+| selftest | `SELFTEST=dumpmodule` (asserts the shown stone did NOT dump) | **FAIL** + `EXIT:1` — *"the dump moved minecraft:stone x65 into the chest (Items[0] 64 x minecraft:stone, buffer 4960), so this inverted assertion fails as it must"* |
+| e2e gate | `check-e2e-logs.py rftoolsstorage-e2e --strict` and `check-e2e-logs.py rftoolsstorage --strict` | `logs=87 ok=87` and `logs=11 ok=11`, both exit 0 |
+| slice gate | `check-slice.py rftoolsstorage --strict` | `ok rftoolsstorage: pin, ladder, both verdicts, notes`, exit 0 |
+| package gate | `verify-sdk-package.py rftoolsstorage` | `1/1 package(s) verified`, exit 0 (`package matches the tree`, `101 passed` via refreshed `sdk-test.log`, R9) |
+| recipe types | `check-recipe-types.py rftoolsstorage` | `rftoolsstorage: ok`, exit 0 |
+| skills gate | `check-skills.py --notes ports/rftoolsstorage --strict` | PASS |
+
+Scoped `BUILD_LOCAL=1` (local): horizon-mod check/build/fits, launcher build, e2e legs. Unit/clippy/fmt ran forwarded to the remote slot with `BUILD_LOCAL` unset.
+
+**Slice 25 — the storage tiers re-derived (2026-12-12, pin `11cd443`, no version change)**
+
+| Step | Command | Result |
+|---|---|---|
+| Derivation (verify-first) | jar census (tier recipes/lang/class strings, jar sha256 `4fe6241d…81e6`) + `surface.json` + pin source greps (`tiers-11cd443/verify-first.log`) | per-part blocked verdicts, cited; no code written |
+| Runtime + glue tests | `cargo test` (slot, remote forwarded, `BUILD_LOCAL` unset) | **96 passed**, 0 failed, `TEST_EXIT:0` (`slice25-test.log`, `sdk-test.log` refreshed) |
+| Lints | `cargo clippy --all-targets -- -D warnings` (slot, remote forwarded) | `CLIPPY_EXIT:0`, 0 warnings (`slice25-clippy.log`) |
+| Formatting | `rustfmt --edition 2024 --check src/{lib,support,runtime}.rs` (slot, remote forwarded) | `FMT_EXIT:0` (`slice25-fmt.log`) |
+| SDK gate | `cargo horizon-mod check` (`BUILD_LOCAL=1`, local) | `TREE_CHECK_EXIT:0` — *"uses 602 items of the API … Made for 11cd443."* (`slice25-tree-check.log`) |
+| Package | `rm -f Cargo.lock && cargo horizon-mod build`, twice in one slot run (`BUILD_LOCAL=1`, local) | **143,750 B**, SHA-256 `a86acbae74d1d936957ede44e8ddcd4c62d3520993a7e2a498b4a9e47cb2c140`, **`cmp`-identical** to 0.2.23 (`slice25-build.log`) |
+| fits, the pin | `cargo horizon-mod fits … --build 11cd4438…38be` | `11cd443  made for`, `FITS_PIN_EXIT:0` |
+| launcher build | `BUILD_LOCAL=1 ports/tools/launcher-game.sh build rftoolsstorage` | exit 0 (`slice25-launcher-build.log`) |
+| in game | `build-slot.sh e2e … -- bash tools/e2e.sh` (`CONTROL_GAME=`, `BUILD_LOCAL=1`) | **PASS** + `EXIT:0` (`rftoolsstorage-e2e/e2e-tiers.log`) — tiers audit legs parsed (module1/2/3/6 unknown items, counts 0, tier-1 readout still `94/6400`), every earlier phase green in the same run |
+| control | the same leg on the Nightly without the package | **FAIL** + `EXIT:1` (`{"error":"unknown item rftoolsstorage:storage_scanner"}`) |
+| selftest | `SELFTEST=tiers` (asserts the tier items ARE carried) | **FAIL** + `EXIT:1` — inverted assertion as required |
+| e2e gate | `check-e2e-logs.py rftoolsstorage-e2e --strict` and `check-e2e-logs.py rftoolsstorage --strict` | `logs=84 ok=84` and `logs=11 ok=11`, both exit 0 |
+| slice gate | `check-slice.py rftoolsstorage --strict` | `ok rftoolsstorage: pin, ladder, both verdicts, notes`, exit 0 |
+| package gate | `verify-sdk-package.py rftoolsstorage` | `1/1 package(s) verified`, exit 0 (`package matches the tree`, `96 passed` via refreshed `sdk-test.log`, R9) |
+| recipe types | `check-recipe-types.py rftoolsstorage` | `rftoolsstorage: ok`, exit 0 |
+| skills gate | `check-skills.py --notes ports/rftoolsstorage --strict` | PASS |
+
+Scoped `BUILD_LOCAL=1` (local): horizon-mod check/build/fits, launcher build, e2e legs. Unit/clippy/fmt ran forwarded to the remote slot with `BUILD_LOCAL` unset.
 
 **Slice 24 — the modular storage's compact (2026-12-12, pin `11cd443`, version 0.2.23)**
 

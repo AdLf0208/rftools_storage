@@ -38,27 +38,29 @@ use mod_api::{
 };
 
 use crate::runtime::{
-    Batch, CompactPress, CraftPlan, Delivery, ExportMode, ExportRoute, Found, GiveAmount, Held,
-    INSPECT_RANGE, InjectSlot, InsertCharge, Kind, LEVEL_ADMINS, LockPress, OrderMove,
-    PATTERN_CELLS, RequestCharge, SAVED_RECIPES, SCANNER_AUTO_SLOT, SCANNER_IN_SLOT,
+    Batch, CompactPress, CraftPlan, DUMP_CELLS, Delivery, ExportMode, ExportRoute, Found,
+    GiveAmount, Held, INSPECT_RANGE, InjectSlot, InsertCharge, Kind, LEVEL_ADMINS, LockPress,
+    OrderMove, PATTERN_CELLS, RequestCharge, SAVED_RECIPES, SCANNER_AUTO_SLOT, SCANNER_IN_SLOT,
     SCANNER_MAX_ENERGY, SCANNER_OUT_SLOT, SCANNER_RECEIVE_PER_TICK, SCANNER_RF_PER_INSERT,
     SCANNER_SLOTS, SLOT_LIMIT, STORAGE_SCANNER, SavedRecipe, Slot, SortingMode, Storage,
     TARGET_RANGE, TabletTarget, apply_order_move, card_accepts, carried_slot_in, clamp_radius,
     compact_line, contents_line, contents_refused_line, contents_row, craft_failed_line,
-    craft_plan, craft_sets, crafted_line, delivery_counts, empty_pattern_line, export_line,
-    export_route, gave_line, give_amount, give_nothing_line, give_price, in_scan_box, inject_plan,
-    injectable_at, insert_amount, insert_charge, insert_line, insert_nothing_line,
-    insert_partial_line, insert_price, is_modular_storage, is_routable, is_storage_scanner,
-    loaded_recipe_line, lock_press, matches_search, may_inspect, merge_counts, merge_saved_order,
-    missing_line, module_id, module_tier, no_power_line, no_recipe_line, no_routable_line,
-    no_saved_recipe_line, order_line, out_slot_room, pattern_line, pattern_locked_line,
-    pattern_needs, request_amount, request_charge, request_line, request_no_power_line,
-    request_nothing_line, request_out_slot_line, request_price, restored_count, routable_line,
-    routing_target, saved_recipes_line, scan_line, scan_positions, scanner_open, scanner_radius,
-    search_name, search_namespace, select_recipe, selection_line, slot_accepts, sort_found,
-    spend_power, star, store_recipe, stored_recipe_line, tablet_active_link, tablet_cycle_index,
-    tablet_cycle_line, tablet_link_line, tablet_link_list, tablet_linked_pos, tablet_list_append,
-    tablet_rows, tablet_stale_line, tablet_target, target_open,
+    craft_plan, craft_sets, crafted_line, delivery_counts, dump_cell_line, dump_dumped_line,
+    dump_is_shown, dump_not_linked_line, dump_nothing_line, dump_set_cell, dump_tag_line,
+    empty_pattern_line, export_line, export_route, gave_line, give_amount, give_nothing_line,
+    give_price, in_scan_box, inject_plan, injectable_at, insert_amount, insert_charge, insert_line,
+    insert_nothing_line, insert_partial_line, insert_price, is_dump_module, is_modular_storage,
+    is_routable, is_storage_scanner, loaded_recipe_line, lock_press, matches_search, may_inspect,
+    merge_counts, merge_saved_order, missing_line, module_id, module_tier, no_power_line,
+    no_recipe_line, no_routable_line, no_saved_recipe_line, order_line, out_slot_room,
+    pattern_line, pattern_locked_line, pattern_needs, request_amount, request_charge, request_line,
+    request_no_power_line, request_nothing_line, request_out_slot_line, request_price,
+    restored_count, routable_line, routing_target, saved_recipes_line, scan_line, scan_positions,
+    scanner_open, scanner_radius, search_name, search_namespace, select_recipe, selection_line,
+    slot_accepts, sort_found, spend_power, star, store_recipe, stored_recipe_line,
+    tablet_active_link, tablet_cycle_index, tablet_cycle_line, tablet_link_line, tablet_link_list,
+    tablet_linked_pos, tablet_list_append, tablet_rows, tablet_stale_line, tablet_target,
+    target_open,
 };
 
 /// The block this slice implements, exactly as the content declares it.
@@ -139,6 +141,12 @@ const MENU: &str = "rftoolsstorage:modular_storage";
 /// for the storage scanner. The item, its model and the menu type it opens are
 /// carried content; only its behaviour is this port's.
 const TABLET: &str = "rftoolsstorage:tablet_scanner";
+/// The jar's dump screen module (`DumpModuleItem`): a screen module that dumps
+/// the player's shown stacks into a linked storage scanner. Its link, ghost
+/// list and matching-tag switch ride its `minecraft:custom_data`
+/// (`rftoolsstorage.dump_scanner` / `dump_shows` / `dump_matching_tag`), the
+/// tablet's link shape; there is no Screen block to install it in here.
+const DUMP: &str = crate::runtime::DUMP_MODULE;
 /// The nine slots the tablet shows: the jar's `StorageControlScreenModule` has a
 /// nine-item monitor; here the scan reply's rows fill them.
 const TABLET_SLOTS: usize = 9;
@@ -759,6 +767,294 @@ fn tablet_cycle_readout(host: &mut dyn ServerHost, source: &CommandSource, next:
         return format!("{TABLET}: the tablet could not be cycled");
     }
     tablet_cycle_line(TABLET, at, new_current, cells.len())
+}
+
+/// The dump module's saved state from its `minecraft:custom_data`
+/// (`rftoolsstorage` compound): the linked scanner cell, the 28 ghost cells
+/// as item ids (upstream's `DumpScreenModule.stacks`, matched by item alone),
+/// and the matching-tag switch. Absent keys read as upstream's `DEFAULT`:
+/// no link, every ghost empty, tag matching off.
+fn dump_state(stack: &ItemStack) -> (Option<[i32; 3]>, Vec<Option<String>>, bool) {
+    let mut shows: Vec<Option<String>> = vec![None; DUMP_CELLS];
+    let Some(components) = stack.components() else {
+        return (None, shows, false);
+    };
+    let Some(custom) = field(Some(components.as_nbt()), KEY_CUSTOM_DATA) else {
+        return (None, shows, false);
+    };
+    let Tag::Compound(custom) = custom else {
+        return (None, shows, false);
+    };
+    let Some(rfs) = field(Some(custom), "rftoolsstorage") else {
+        return (None, shows, false);
+    };
+    let Tag::Compound(rfs) = rfs else {
+        return (None, shows, false);
+    };
+    let linked = match field(Some(rfs), "dump_scanner") {
+        Some(Tag::IntArray(xyz)) => tablet_linked_pos(xyz),
+        _ => None,
+    };
+    if let Some(Tag::List(entries)) = field(Some(rfs), "dump_shows") {
+        for (cell, entry) in entries.iter().take(DUMP_CELLS).enumerate() {
+            if let Tag::String(id) = entry {
+                let id = id.to_string_lossy().to_owned();
+                if !id.is_empty() {
+                    shows[cell] = Some(id);
+                }
+            }
+        }
+    }
+    let matching = matches!(field(Some(rfs), "dump_matching_tag"), Some(Tag::Byte(1)));
+    (linked, shows, matching)
+}
+
+/// The component patch that saves a dump module's whole state (slice 26):
+/// the linked scanner cell (absent when unlinked — upstream's INVALID),
+/// the 28 ghost cells as item-id strings (empty string a cleared cell) and
+/// the matching-tag switch — written by the link click, the cell command
+/// and the tag toggle alike, so the three keys can never disagree. The
+/// inverse of [`dump_state`].
+fn dump_patch(linked: Option<[i32; 3]>, shows: &[Option<String>], matching_tag: bool) -> Compound {
+    let mut rfs = vec![(
+        "dump_shows",
+        Tag::List(
+            (0..DUMP_CELLS)
+                .map(|cell| {
+                    Tag::String(
+                        shows
+                            .get(cell)
+                            .and_then(Option::as_deref)
+                            .unwrap_or("")
+                            .into(),
+                    )
+                })
+                .collect(),
+        ),
+    )];
+    if let Some(at) = linked {
+        rfs.push(("dump_scanner", Tag::IntArray(at.to_vec())));
+    }
+    rfs.push(("dump_matching_tag", Tag::Byte(i8::from(matching_tag))));
+    let custom = Tag::compound([("rftoolsstorage", Tag::compound(rfs))]);
+    Compound::from_iter([(KEY_CUSTOM_DATA.into(), custom)])
+}
+
+/// Rewrite the caller's held dump module through `edit`, the tablet link
+/// write's gate: a player holding anything but the dump module (or no
+/// player at all) gets `refusal` and nothing is written.
+#[allow(clippy::too_many_arguments)]
+fn dump_edit_held(
+    host: &mut dyn ServerHost,
+    source: &CommandSource,
+    refusal: &str,
+    edit: impl Fn(&mut Option<[i32; 3]>, &mut Vec<Option<String>>, &mut bool),
+) -> Result<(), String> {
+    let CommandSource::Player { player, .. } = source else {
+        return Err(refusal.to_owned());
+    };
+    let player = *player;
+    let Some(held) = held_stack(&*host, player) else {
+        return Err(refusal.to_owned());
+    };
+    if !is_dump_module(&held.item().id(&*host)) {
+        return Err(refusal.to_owned());
+    }
+    let Some(slot) = player.selected_slot(host) else {
+        return Err(format!("{DUMP}: the dump module could not be written"));
+    };
+    let (mut linked, mut shows, mut matching) = dump_state(&held);
+    edit(&mut linked, &mut shows, &mut matching);
+    let mut written = held.clone();
+    let patch = dump_patch(linked, &shows, matching);
+    if written.apply_components(&patch).is_err()
+        || player
+            .set_inventory_slot(host, u32::try_from(slot).unwrap_or(u32::MAX), Some(written))
+            .is_err()
+    {
+        return Err(format!("{DUMP}: the dump module could not be written"));
+    }
+    Ok(())
+}
+
+/// `/rftoolsstorage dump <cell> <item>`: one of the dump module GUI's 28
+/// ghost stacks (`createGui`'s `ghostStack`), as a command on the held
+/// module — the pin has no ghost slot kind to show it in. `minecraft:air`
+/// clears the cell, as the crafting grid's cells do.
+fn dump_cell_readout(
+    host: &mut dyn ServerHost,
+    source: &CommandSource,
+    cell: usize,
+    item: &ItemStack,
+) -> String {
+    let refusal = format!("{DUMP}: hold a {DUMP} to set its dump cell");
+    if !(1..=DUMP_CELLS).contains(&cell) {
+        return format!("{DUMP}: the dump module has cells 1 to {DUMP_CELLS}");
+    }
+    let ghost = (item.item().id(&*host) != "minecraft:air" && item.count() > 0)
+        .then(|| item.item().id(&*host));
+    match dump_edit_held(host, source, &refusal, |_, shows, _| {
+        dump_set_cell(shows, cell, ghost.clone());
+    }) {
+        Ok(()) => format!("{DUMP}: {}", dump_cell_line(cell, ghost.as_deref())),
+        Err(line) => line,
+    }
+}
+
+/// `/rftoolsstorage dump tag <on|off>`: the dump module GUI's matching-tag
+/// toggle ("If enabled use common tags to match items").
+fn dump_tag_readout(host: &mut dyn ServerHost, source: &CommandSource, on: bool) -> String {
+    let refusal = format!("{DUMP}: hold a {DUMP} to switch its matching tag");
+    match dump_edit_held(host, source, &refusal, |_, _, matching| {
+        *matching = on;
+    }) {
+        Ok(()) => format!("{DUMP}: {}", dump_tag_line(on)),
+        Err(line) => line,
+    }
+}
+
+/// `/rftoolsstorage dump`: `DumpScreenModule.mouseClick` with the screen
+/// button replaced by the command (slices 8/9/21's convention) — every shown
+/// stack in the player's inventory goes through the linked scanner's
+/// `injectStackFromScreen` (the insert walk, one `rfPerInsert` charged only
+/// when a stack emptied), and the rest stay. The scanner is the one linked
+/// into the held module; a stale link refuses before anything moves, and the
+/// dispatcher's scanner gate (`may_touch`: owner or operator) runs first.
+fn dump_trigger_readout(host: &mut dyn ServerHost, source: &CommandSource) -> String {
+    let refusal = format!("{DUMP}: hold a {DUMP} to dump with it");
+    let CommandSource::Player { player, .. } = source else {
+        return refusal;
+    };
+    let player = *player;
+    let Some(held) = held_stack(&*host, player) else {
+        return refusal;
+    };
+    if !is_dump_module(&held.item().id(&*host)) {
+        return refusal;
+    }
+    let (linked, shows, matching) = dump_state(&held);
+    let Some(linked) = linked else {
+        return format!("{DUMP}: {}", dump_not_linked_line());
+    };
+    let block = block_id_at(&*host, linked);
+    if !is_storage_scanner(&block) {
+        return tablet_stale_line(&block);
+    }
+    let Some(entity) = scanner_entity(&*host, linked) else {
+        return tablet_stale_line(&block);
+    };
+    let Some(level) = host.level(host.dimension()) else {
+        return tablet_stale_line(&block);
+    };
+    if !may_touch(host, source, level, linked) {
+        return format!(
+            "You must be an operator or within {:.0} blocks of the storage.",
+            INSPECT_RANGE
+        );
+    }
+    let data = entity.data(&*host);
+    let mut stored = saved_count(data.as_ref(), KEY_ENERGY);
+    let radius = saved_radius(data.as_ref());
+    let routable = saved_routable(data.as_ref());
+    let candidates = walk_candidates(&mut *host, level, linked, radius, data.as_ref());
+    // `matchingTag`: a stack is also shown when it shares a tag with a ghost
+    // stack's item (`hasCommonTag`). The tags service enumerates an item's
+    // tags at this pin (`Tags::item_tags`); unavailable tags match nothing.
+    let ghost_tags: Vec<_> = if matching {
+        shows
+            .iter()
+            .flatten()
+            .filter_map(|id| Identifier::parse(id).ok())
+            .filter_map(|id| host.item_key(&id))
+            .flat_map(|key| host.tags().item_tags(key).unwrap_or_default())
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let is_shown = |host: &dyn Host, stack: &ItemStack| -> bool {
+        let item = stack.item().id(host);
+        dump_is_shown(&shows, &item)
+            || (matching
+                && host
+                    .tags()
+                    .item_tags(stack.item())
+                    .is_some_and(|tags| tags.iter().any(|tag| ghost_tags.contains(tag))))
+    };
+    let Some(inventory) = player.inventory_slots(&*host) else {
+        return format!("{block}: {}", dump_nothing_line(stored));
+    };
+    let shown: Vec<(u32, ItemStack)> = inventory
+        .into_iter()
+        .filter(|(_, stack)| stack.count() > 0 && is_shown(&*host, stack))
+        .collect();
+    if shown.is_empty() {
+        return format!("{block}: {}", dump_nothing_line(stored));
+    }
+    let price = insert_price();
+    if stored >= price
+        && !has_routable(host, Driver::Caller(source), linked, &routable, &candidates)
+    {
+        return format!("{block}: {}", no_routable_line(stored));
+    }
+    let mut dumped: Vec<(String, u32)> = Vec::new();
+    let mut power_refused: Option<(u32, String)> = None;
+    for (slot, stack) in &shown {
+        if stored < price {
+            power_refused.get_or_insert((stack.count(), stack.item().id(&*host)));
+            continue;
+        }
+        let resource = ItemResource::of(stack);
+        let Some(inserted) = insert_to_inventories(
+            host,
+            Driver::Caller(source),
+            player,
+            *slot,
+            stack,
+            &Insertion {
+                own: linked,
+                routable: &routable,
+                candidates: &candidates,
+                resource: &resource,
+                amount: stack.count(),
+            },
+        ) else {
+            continue;
+        };
+        if inserted.moved == 0 {
+            continue;
+        }
+        match insert_charge(stored, price, inserted.emptied) {
+            InsertCharge::NoPower => {
+                power_refused.get_or_insert((stack.count(), stack.item().id(&*host)));
+            }
+            InsertCharge::Free(after) => stored = after,
+            InsertCharge::Paid(after) => {
+                let mut spent = Compound::new();
+                spent.insert(
+                    KEY_ENERGY.into(),
+                    Tag::Int(i32::try_from(after).unwrap_or(i32::MAX)),
+                );
+                let _ = entity.merge_data(&mut *host, spent);
+                stored = after;
+            }
+        }
+        let item = stack.item().id(&*host);
+        if let Some((_, count)) = dumped.iter_mut().find(|(id, _)| *id == item) {
+            *count += inserted.moved;
+        } else {
+            dumped.push((item, inserted.moved));
+        }
+    }
+    if !dumped.is_empty() {
+        return format!("{block}: {}", dump_dumped_line(&dumped, stored));
+    }
+    match power_refused {
+        Some((count, item)) => format!(
+            "{block}: {}",
+            request_no_power_line(stored, price, count, &item)
+        ),
+        None => format!("{block}: {}", dump_nothing_line(stored)),
+    }
 }
 
 /// The nearest scanner within the reach rule that the caller may drive. The
@@ -1794,6 +2090,54 @@ fn take_from_hand(host: &mut dyn ServerHost, uuid: u128, held: &ItemStack, taken
 
 // --- the player's right click ---------------------------------------------
 
+/// The dump module's `useOn`: link the held module to the clicked scanner,
+/// or clear its link on any other block — upstream's two client messages,
+/// with the block id where upstream prints the readable block name. Only the
+/// server writes (into the held stack's `custom_data`, the tablet link's
+/// shape, preserving the ghost list and tag switch); both sides consume the
+/// click so the block's own use never runs behind it.
+fn dump_link_click(
+    host: HostSide<'_>,
+    event: &mut RightClickBlockEvent<'_>,
+    click: &mod_api::BlockClick<'_>,
+) -> Flow {
+    *event.cancellation_result = InteractionResult::Success;
+    if let HostSide::Server(server) = host {
+        let linked = is_scanner(&*server, click.pos).then_some(click.pos);
+        let line = match (linked, click.stack) {
+            (_, None) => None,
+            (linked, Some(stack)) => {
+                let (_, shows, matching) = dump_state(stack);
+                let mut written = stack.clone();
+                let patch = dump_patch(linked, &shows, matching);
+                let done = server.player(click.player).is_some_and(|player| {
+                    player.selected_slot(&*server).is_some_and(|slot| {
+                        written.apply_components(&patch).is_ok()
+                            && player
+                                .set_inventory_slot(
+                                    &mut *server,
+                                    u32::try_from(slot).unwrap_or(u32::MAX),
+                                    Some(written),
+                                )
+                                .is_ok()
+                    })
+                });
+                done.then(|| match linked {
+                    Some(at) => format!(
+                        "Storage module is set to block '{}'",
+                        block_id_at(&*server, at)
+                    ),
+                    None => "Storage module is cleared".to_owned(),
+                })
+            }
+        };
+        if let Some(line) = line {
+            action_bar(server, click.player, line);
+        }
+    }
+    Flow::Cancel
+}
+
 /// Right click: a **plain** click is the block's own use, which opens the
 /// storage's menu on the server — upstream's GUI on any face. While **sneaking**
 /// the click is the quick gesture instead: a storage module in hand installs, a
@@ -1810,6 +2154,19 @@ pub(crate) fn on_right_click_block(
     event: &mut RightClickBlockEvent<'_>,
 ) -> Flow {
     let click = event.click;
+    // `DumpModuleItem.useOn`: the dump module in hand links to the clicked
+    // storage scanner (`ModuleTools.setPositionInModule`) and unlinks from
+    // anything else (`clearPositionInModule`) — before the storage's own
+    // click, so a modular storage click with the module in hand clears the
+    // link, as upstream's `instanceof IStorageScanner` else-branch does.
+    let dump_held = match (&host, click.stack) {
+        (HostSide::Server(server), Some(stack)) => is_dump_module(&stack.item().id(&**server)),
+        (HostSide::Client(client), Some(stack)) => is_dump_module(&stack.item().id(&**client)),
+        _ => false,
+    };
+    if dump_held && click.hand == Hand::Main {
+        return dump_link_click(host, event, click);
+    }
     if !storage_clicked(&host, click.pos) {
         return Flow::Continue;
     }
@@ -3999,6 +4356,16 @@ pub(crate) fn on_register_commands(event: &mut RegisterCommandsEvent<'_>) {
     event
         .commands
         .push(Command::new("rftoolsstorage cycle prev"));
+    // The dump module (slice 26): the held-item trigger is its screen
+    // button, the cell form its ghost stacks, the tag form its matching-tag
+    // toggle — all over the held module's own state, like the cycle.
+    event.commands.push(Command::new("rftoolsstorage dump"));
+    event.commands.push(Command::new(
+        "rftoolsstorage dump <cell:integer> <item:item>",
+    ));
+    event
+        .commands
+        .push(Command::new("rftoolsstorage dump tag <state:word>"));
 }
 
 /// The `/rftoolsstorage` commands' bodies (`run_mod_command`).
@@ -4021,6 +4388,40 @@ pub(crate) fn on_run_mod_command(
     if sub == "cycle" {
         let next = !event.command.literals.iter().any(|word| word == "prev");
         let line = tablet_cycle_readout(host, event.source, next);
+        feedback(host, &line);
+        return Flow::Cancel;
+    }
+    // The dump module likewise lives on the held item: its trigger, ghost
+    // cells and tag switch take no block position (handled before the
+    // fetch below, whose scanner gate the trigger then runs itself).
+    if sub == "dump" {
+        let line = if let Some(CommandArgumentValue::Integer(cell)) = event.command.argument("cell")
+        {
+            let Some(item) = item_argument!(event.command.argument("item")) else {
+                feedback(
+                    host,
+                    &format!(
+                        "usage: /rftoolsstorage dump <cell 1..{DUMP_CELLS}> <item> \
+                         | dump tag <on|off> | dump"
+                    ),
+                );
+                return Flow::Cancel;
+            };
+            let cell = usize::try_from(*cell).unwrap_or(usize::MAX);
+            dump_cell_readout(host, event.source, cell, item)
+        } else if event.command.literals.iter().any(|word| word == "tag") {
+            match event.command.argument("state") {
+                Some(CommandArgumentValue::String(state)) if state == "on" => {
+                    dump_tag_readout(host, event.source, true)
+                }
+                Some(CommandArgumentValue::String(state)) if state == "off" => {
+                    dump_tag_readout(host, event.source, false)
+                }
+                _ => "usage: /rftoolsstorage dump tag <on|off>".to_owned(),
+            }
+        } else {
+            dump_trigger_readout(host, event.source)
+        };
         feedback(host, &line);
         return Flow::Cancel;
     }
@@ -4510,6 +4911,58 @@ mod tests {
             Some([20, 102, 30]),
             "the written mirror and index read back as the second linked cell"
         );
+    }
+
+    #[test]
+    fn the_dump_patch_writes_the_state_the_reader_reads_back() {
+        // The dump patch: `dump_scanner` the linked cell, `dump_shows` the
+        // 28 ghost item ids (empty string a cleared cell) and
+        // `dump_matching_tag` the switch — `dump_state`'s exact inverse.
+        let mut shows: Vec<Option<String>> = vec![None; DUMP_CELLS];
+        shows[0] = Some("minecraft:stone".to_owned());
+        shows[27] = Some("minecraft:dirt".to_owned());
+        let patch = dump_patch(Some([13, 102, -9]), &shows, true);
+        let Some(Tag::Compound(custom)) = field(Some(&patch), KEY_CUSTOM_DATA) else {
+            panic!("the patch carries no {KEY_CUSTOM_DATA}");
+        };
+        let Some(Tag::Compound(rfs)) = field(Some(custom), "rftoolsstorage") else {
+            panic!("the custom data carries no rftoolsstorage compound");
+        };
+        let Some(Tag::IntArray(linked)) = field(Some(rfs), "dump_scanner") else {
+            panic!("the dump state carries no scanner int array");
+        };
+        assert_eq!(
+            tablet_linked_pos(linked),
+            Some([13, 102, -9]),
+            "the written link reads back"
+        );
+        let Some(Tag::List(entries)) = field(Some(rfs), "dump_shows") else {
+            panic!("the dump state carries no shows list");
+        };
+        assert_eq!(entries.len(), DUMP_CELLS, "all 28 ghost cells are saved");
+        let shown = |index: usize| match entries.get(index) {
+            Some(Tag::String(id)) => id.to_string_lossy().to_owned(),
+            _ => panic!("ghost cell {index} is not a string"),
+        };
+        assert_eq!(shown(0), "minecraft:stone");
+        assert_eq!(shown(1), "", "a cleared cell saves as an empty string");
+        assert_eq!(shown(27), "minecraft:dirt");
+        assert_eq!(
+            field(Some(rfs), "dump_matching_tag"),
+            Some(&Tag::Byte(1)),
+            "the tag switch saves as a byte"
+        );
+        // An unlinked module (upstream's INVALID) writes no scanner key, so
+        // the reader sees no link — but its ghosts and switch survive.
+        let patch = dump_patch(None, &shows, false);
+        let Some(Tag::Compound(custom)) = field(Some(&patch), KEY_CUSTOM_DATA) else {
+            panic!("the patch carries no {KEY_CUSTOM_DATA}");
+        };
+        let Some(Tag::Compound(rfs)) = field(Some(custom), "rftoolsstorage") else {
+            panic!("the custom data carries no rftoolsstorage compound");
+        };
+        assert_eq!(field(Some(rfs), "dump_scanner"), None);
+        assert_eq!(field(Some(rfs), "dump_matching_tag"), Some(&Tag::Byte(0)));
     }
 
     #[test]

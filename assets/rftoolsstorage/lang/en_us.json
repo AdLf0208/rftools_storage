@@ -1,5 +1,10 @@
 {
   "item.rftoolsstorage.storage_module0": "Tier 1 Storage Module",
+  "item.rftoolsstorage.dump_module": "Dump Screen Module",
+  "message.rftoolsstorage.dump_module.header": "A module for a Screen that allows you to dump a lot of items into a linked Storage Scanner",
+  "message.rftoolsstorage.dump_module.gold": "Sneak right-click on a storage scanner to set the target for this dump module",
+  "message.rftoolsstorage.dump_module.uses": "Power usage: ",
+  "message.rftoolsstorage.dump_module.info": "Storage Scanner: ",
   "item.rftoolsstorage.tablet_scanner": "Tablet (scanner)",
   "block.rftoolsstorage.modular_storage": "Modular Storage",
   "block.rftoolsstorage.storage_scanner": "Storage Scanner",

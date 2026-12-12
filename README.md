@@ -142,6 +142,9 @@ locked. The visual ghost panel itself is not ported — the pin has no ghost slo
 | `/rftoolsstorage tablet <x> <y> <z>` | links the held tablet to that scanner (appended to its link list and made active) |
 | `/rftoolsstorage cycle [prev]` | the tablet hotbar cycle: walks the held tablet's linked scanners forward (`prev` back), wrapping at both ends |
 | `/rftoolsstorage compact <x> <y> <z>` | the modular storage GUI's compact button: a locked storage lifts every stack and re-inserts them, merging equal stacks; an unlocked one refuses and changes nothing |
+| `/rftoolsstorage dump <cell 1..28> <item>` | one ghost cell of the held dump module (the jar's 28 shown stacks; `minecraft:air` clears) |
+| `/rftoolsstorage dump tag <on\|off>` | the held dump module's matching-tag switch: shown stacks also match on a common item tag |
+| `/rftoolsstorage dump` | the dump module's button: pushes every shown stack from the player's inventory into the linked scanner's routable inventories, one `rfPerInsert` per stack that emptied |
 
 They need an operator or a player within 8 blocks of the block — except a
 **scanner**, which belongs to the player who placed it (an operator may always
@@ -174,7 +177,8 @@ the claimed-land check as upstream asks it
 (`canEntityDestroy` with a fake player: the pin has no claim query — the scan is
 guarded by the scanner's owner and by the cell's own `mayUseItemAt`/vanilla lock
 instead, which is all the pin exposes), storage tiers 2-4, the remote module and block, the
-type/filter/dump/control modules, the tablet's linked-block GUI list and menu-slot
+type/filter/control modules and the Screen block the dump module installs in (its link, ghost
+list, tag switch and dump button are carried as the held-item `dump` commands above), the tablet's linked-block GUI list and menu-slot
 clicks (the tablet itself is carried as a remote scan screen), and the crafting
 grid's **visual ghost panel**
 (the pattern, its four craft buttons and its six saved recipes are carried as data and
@@ -196,7 +200,7 @@ the old `.hnmod` pin (`1d63e0a5…` / `5a64af93…`) is retired with the format.
 
 ```sh
 cd ports/rftoolsstorage
-cargo test                                    # the pure rules: 86 runtime tests + 10 glue tests (96)
+cargo test                                    # the pure rules: 90 runtime tests + 11 glue tests (101)
 cargo clippy --all-targets -- -D warnings
 rustfmt --edition 2024 --check src/lib.rs src/support.rs src/runtime.rs
 cargo horizon-mod check                       # the SDK gate: format, manifest, code, API usage
@@ -222,7 +226,7 @@ Evidence and the exact commands: [`VALIDATION.md`](VALIDATION.md).
 ## Layout
 
 ```
-horizon-mod.toml        the only manifest: id, version 0.2.23, api "0.2", side "both",
+horizon-mod.toml        the only manifest: id, version 0.2.24, api "0.2", side "both",
                         capabilities, [native] game/horizon/mixins
 Cargo.toml              one crate; horizon-mod-api from .horizon/sdk
 src/lib.rs              the one #[mod_api::horizon_mod] impl Hooks (register, right_click_block,
