@@ -13,7 +13,7 @@ differences, are in [`FINDINGS.md`](FINDINGS.md).
 publishing (ARCHITECTURE.md §8); the port carries the upstream MIT notice in
 [`LICENSE`](LICENSE) and its provenance in [`LICENSE-NOTICE.md`](LICENSE-NOTICE.md).
 
-**Format: the SDK package (2026-11-18), version 0.2.25.** One flat `.hmod` —
+**Format: the SDK package (2026-11-18), version 0.2.26.** One flat `.hmod` —
 `horizon-mod.toml` + `Cargo.toml` + `src/` + `assets/` + `data/` — built by the
 launcher against SDK nightly **`11cd4438f756aa5ed1fb90802dfde0cf7a9e38be`** with
 horizon-mixins **`e59da9094f0c2fdda6c627fe9eff22dec6a906f0`** (see
@@ -43,7 +43,8 @@ horizon-mixins **`e59da9094f0c2fdda6c627fe9eff22dec6a906f0`** (see
 [`## Slice 24`](#slice-24--the-modular-storages-compact-version-0223),
 [`## Slice 25`](#slice-25--the-storage-tiers-2--4-and-the-remote-module-re-derived-no-version-change),
 [`## Slice 26`](#slice-26--the-dump-module-version-0224),
-[`## Slice 27`](#slice-27--the-tag-scan-sort-version-0225)).
+[`## Slice 27`](#slice-27--the-tag-scan-sort-version-0225),
+[`## Slice 28`](#slice-28--the-tablets-screen-clicks-version-0226)).
 The retired `.hnmod` container pinned Horizon `1d63e0a5…` / mixins `5a64af93…`;
 `src/runtime.rs` was byte-identical to the retired
 `mixins/rftoolsstorage/runtime.rs` until the 2026-11-18 review fixes gave it the
@@ -4789,6 +4790,193 @@ block)` (slice 26). The scanner GUI's compact/cycle/visible-size stay
 until the rftoolsbase port is re-cut at `11cd443` (its package still
 pins the retired `0a875da`).
 
+## Slice 28 — the tablet's screen clicks (version 0.2.26)
+
+This slice closes slice 27's `### Next slice`: *"The **tablet's screen
+interactions** — what slices 18/20/21 left of the tablet: its own GUI
+list and its menu-slot clicks … Derive first from upstream
+`TabletItem`/`GuiStorageScanner` at `fc1b18a7` … then carry whichever
+click the pin expresses over slice 18's tablet menu … or record
+`blocked(<symbol>)` per part. Concrete assertion: far from two linked
+scanners, right-click the tablet, `ctl screen` parses the row slots,
+`ctl click-slot <row>` and the parsed reply plus buffer/inventory
+delta match the derived rule exactly (the derived price, nothing else
+moved), with `SELFTEST=tabletclick` inverting it."* The derivation ran
+first (evidence:
+`ports/_shared/evidence/rftoolsstorage/tabletclick-11cd443/verify-first.log`:
+upstream `TabletItem` (RFToolsBase @ `40884671`),
+`StorageControlModuleItem.openGui`, `GuiStorageScanner`,
+`StorageScannerContainer` and `StorageScannerTileEntity.requestStack`
+at `fc1b18a7`, McJtyLib `BlockRender` @ `68c94f26`, plus the pin's
+surface). The clones (`/tmp/opencode/rftablet-up`, `rftablet-lib`,
+`rftablet-lib2`) were deleted after these findings were recorded.
+
+**Pin:** Horizon `11cd4438f756aa5ed1fb90802dfde0cf7a9e38be`,
+horizon-mixins `e59da9094f0c2fdda6c627fe9eff22dec6a906f0`, mod API 0.2,
+game 26.3. **Version 0.2.26.**
+
+### Derivation (the tablet screen and its row clicks, cited)
+
+| Piece | Upstream at `fc1b18a7` | Verdict |
+|---|---|---|
+| what the tablet opens | `TabletItem.use` → `StorageControlModuleItem.openGui` → remote `StorageScannerContainer` (`stillValid` ignores distance); the screen **is** `GuiStorageScanner`, remote variant | **carried (slice 18)** — the port's blockless menu over the linked scanner; the client screen itself stays deviation 20 |
+| item-row click | `BlockRenderEvent.select`: `requestItem(stack, sneak ? 1 : -1, craftable)`; McJtyLib's `BlockRender.mouseClick` fires `select()` on **any** button | **carried** — plain pickup (mode 0, either button) = whole stack; shift-click (mode 1) = one item (deviation 32: the pin's click carries no sneak bit) |
+| server rule | `requestStack`: `amount >= 0` → `rfPerRequest/10`, `-1` → max stack; refuses below price and on the out-slot guard, charges only on delivery, starred walk or the selected inventory, straight to the player by default | **carried** — slice 7's `request_readout` unchanged; the click only chooses its amount |
+| menu refresh | `getInventoryOnServer` after `requestItem` (no second charge named) | **carried** — free recount + `menu_set_items`; rows name what is left, the title keeps the open-time reply |
+| storage-list rows, search/sort/radius/export, U/T/D/B/R on this menu | left `WidgetList` + scan panel over the remote container | `blocked(no list widget)` — standing (slice 22); each already carried as a command (slices 5, 10–14, 23) |
+| tablet GUI install surface (`TabletContainer`) | RFToolsBase tablet screen modules | `blocked(no client screen for a blockless menu)` — slice 18 deviation 20; the cycle is slice 21's command |
+| screen-module ghost cells / insert areas | `StorageControlScreenModule.mouseClick` (give slice 8, insert slice 9) | `blocked(no Screen module block)` — standing (slice 26) |
+| craftable-row `requestCraft` | rows flagged craftable in the GUI list | `blocked(no crafting manager)` — standing gap; the menu rows are stored kinds only |
+| item-row double-click | empty handler upstream (`:518-519`); the storage-row double-click is a highlight stub | nothing to carry |
+
+Pin surfaces measured for the carried part: `hook:menu_clicked` (listen;
+native menus move nothing on a click), `MenusServerHost::menu` /
+`MenuRef::slot` (read the clicked row), `menu_set_items` (refresh),
+`menu_closed` (clear the recorded window), and the slice-20/21 link
+list in the held tablet's `custom_data`.
+
+### What the slice does
+
+- **Pure rules** (`runtime.rs`): `tablet_click(slot, button, mode,
+  rows)` — a pickup (mode 0) on a display row, either button, is
+  `TabletClick::Stack`; a shift-click (mode 1) is `TabletClick::Single`;
+  outside the rows, a bad button, or any other mode (swap, drag, …) is
+  `None`. `tablet_click_explicit` maps them to the request path's
+  amount (`None` = whole stack at the full price, `Some(1)` = one item
+  at the tenth price).
+- **Glue** (`support.rs`, `lib.rs`): `menu_clicked` hears only the
+  tablet menu's recorded window (`uuid → window`, recorded at open,
+  cleared on `menu_closed`). A row click re-resolves the scanner from
+  the held tablet's link list (the slice-20/21 rules, stale included),
+  applies the same `may_touch` gate, reads the clicked row's item from
+  the menu, and runs slice 7's `request_readout`; the `pulled …` line
+  is told to the player, and a delivery refreshes the rows from a free
+  recount. A refusal charges and moves nothing, exactly as the
+  command path does.
+
+### Deviation this slice adds
+
+32. **The sneak gesture is a shift-click here.** Upstream reads the
+    sneak key when a row is clicked (`SafeClientTools.isSneaking()`);
+    the pin's `menu_clicked` carries packet slot/button/mode and no
+    sneak bit, so the distinct gesture it can hear is the shift-click
+    packet (mode 1). The amounts and prices are upstream's; only the
+    hand position that chooses "one item" differs, and a real player
+    shift-clicking a row gets the one-item pull. Two smaller readings
+    beside it: the refreshed menu's **title** keeps the open-time scan
+    reply (and its FE figure) — the buffer's truth is the saved
+    compound and the `pulled … (FE)` line the click answers with; and
+    the rows still aggregate the whole scan box (slice 18), while the
+    pull itself walks only the starred inventories, as upstream's
+    "All routable" row does.
+
+**Changelog (0.2.26).** The tablet's screen now answers its rows: far
+from a linked scanner, clicking a row in the tablet menu pulls a whole
+stack for one `rfPerRequest` (a shift-click pulls one item for a
+tenth), tells the player the `pulled …` line, and refreshes the rows
+for free; a click the buffer cannot pay for refuses with the price
+line and moves nothing. Everything else is unchanged.
+
+### Red → green
+
+Two runtime rules were written first and stubbed to no-click
+(`tablet_click` answering `None`) and the suite run **before**
+implementing them
+(`tabletclick-11cd443/slice28-red.log`): `104 passed; 1 failed`,
+`TEST_EXIT:101` — `a_plain_tablet_row_click_asks_for_a_whole_stack`
+failed with `left: None` against `Some(Stack)`. Green: **105 passed**
+(103 + 2 runtime), `CLIPPY_EXIT:0`, `FMT_EXIT:0`
+(`tabletclick-11cd443/slice28-test.log`, `slice28-clippy.log`,
+`slice28-fmt.log`; `sdk-test.log` refreshed from the green run).
+
+### In game (`ports/_shared/evidence/rftoolsstorage-e2e/`)
+
+| Leg | Log | Verdict |
+|---|---|---|
+| default, the launcher-built 0.2.26 package | `e2e-tabletclick.log` | **PASS** + `EXIT:0` |
+| control (the same Nightly without the package) | `e2e-tabletclick-control.log` | **FAIL** + `EXIT:1` (`{"error":"unknown item rftoolsstorage:storage_scanner"}`) |
+| `SELFTEST=tabletclick` (also `TABLETCLICK_SELFTEST=1`) | `e2e-tabletclick-selftest.log` | **FAIL** + `EXIT:1` — asserts the plain click pulled 1 at the tenth price |
+
+The new legs (far from two linked scanners; the first at 5,000 FE
+holding 64 stone in its starred chest, the second at 5,800 FE, neither
+touched by the clicks):
+
+```
+tabletclick plain-open screen json: {"screen":"container","title":[{"bold":false,"color":null,"italic":false,"text":"rftoolsstorage:storage_scanner: minecraft:stone 64 (4900/50000 FE)"}],"rows":[{"slot":300,"item":"minecraft:stone","count":64}]}
+tabletclick plain click: rftoolsstorage:storage_scanner: pulled 64 minecraft:stone (4800/50000 FE)
+tabletclick plain buffers/inventory: first 4900 -> 4800, stone 1 -> 65
+tabletclick plain refreshed rows: ''
+tabletclick shift click: rftoolsstorage:storage_scanner: pulled 1 minecraft:stone (4890/50000 FE)
+tabletclick shift buffers/inventory: first 4900 -> 4890, stone 65 -> 66
+tabletclick shift refreshed rows: 'minecraft:stone x63'
+tabletclick right click: rftoolsstorage:storage_scanner: pulled 64 minecraft:stone (4800/50000 FE)
+tabletclick right inventory: stone 66 -> 130
+tabletclick poor click: rftoolsstorage:storage_scanner: not enough power for 64 minecraft:stone: costs 100, have 5/50000 FE
+tabletclick poor buffers/inventory: first 5 -> 5, stone 130 -> 130, chest 64
+```
+
+`ctl screen` parses the row slots exact (slot 300, stone ×64, the
+title naming the linked scanner and its open-time FE) before every
+click; each `ctl click-slot 300` (+ `shift` / `right`) answers with
+the parsed `pulled …` line and the buffer/inventory/chest deltas
+above; the second scanner's buffer reads 5,800 after every click
+(`tabletclick … other buffer: 5800 -> 5800`). The inverted leg fails
+on the plain click itself:
+`FAIL: the plain click pulled '… pulled 64 minecraft:stone
+(4800/50000 FE)' and charged 100 FE, so this inverted assertion fails
+as it must`. Every earlier phase passes in the same run, slices 1–27
+included (the slice-18/20/21 tablet legs, the Tag sort, the dump).
+
+### Coverage (the families this slice changes)
+
+| Family | State |
+|---|---|
+| `ctl screen` row parse over the far tablet menu | **tested** — slot 300 stone ×64 + title, quoted per leg (`e2e-tabletclick.log`) |
+| plain click → whole stack, full `rfPerRequest`, straight to player | **tested** — pulled 64 (4800 FE), stone +64, chest 0, rows refreshed empty |
+| shift-click → one item, tenth price | **tested** — pulled 1 (4890 FE), stone +1, chest 63, rows x63 |
+| right-button click → whole stack (button ignored) | **tested** — pulled 64 (4800 FE), stone +64 |
+| below-price click refuses, nothing moved/charged | **tested** — costs 100 have 5, buffer/inventory/chest unchanged |
+| only the clicked scanner pays; other linked scanner untouched | **tested** — second buffer 5800 before/after every click |
+| clicks outside the rows / other modes / other menus | **tested (unit)** — `a_click_outside_the_tablet_rows_is_no_row_request` (slot -999/9/18, modes 2/5/6, no rows) |
+| stale link / `may_touch` on a click | **tested by construction** — the handler reuses slice 20's stale line and gate before any pull; the in-game stale leg is slice 20's open-time one |
+| the tablet's storage-list rows, GUI install surface, screen-module cells, craftable rows | **not ported** — `blocked(no list widget)` / `blocked(no client screen for a blockless menu)` / `blocked(no Screen module block)` / `blocked(no crafting manager)` (table above) |
+
+### Traps this slice paid for
+
+1. **The e2e `PASS:` summary was not extended with a slice-28 clause
+   before the main leg**, so that log's PASS line still ends at slice
+   27; the slice-28 proof is the quoted `tabletclick …` body lines
+   above (parsed replies and deltas per click). The clause has been
+   added to `tools/e2e.sh`'s PASS echo for the next run (tools are not
+   packed; the package is untouched).
+2. **A native-menu click moves nothing by itself.** `menu_clicked` is
+   a listen hook: without reading the row back (`MenuRef::slot`) and
+   running the request path, a click would only appear to work.
+   The recorded-window map is what keeps another mod's native menu
+   from being read as a tablet row click while a tablet is carried.
+
+### Next slice
+
+The **tablet's storage-list half** — the left `WidgetList` of upstream's
+remote screen (the "All routable" sentinel row and one row per found
+inventory: `select` → that inventory's contents, double-click →
+highlight-and-close), the one tablet surface slice 28's derivation
+left `blocked(no list widget)`. Derive first from `GuiStorageScanner`
+at `fc1b18a7` (what a storage-row select/double-click sends), then
+carry whichever part the pin expresses over slice 18's menu (the row
+contents are slice 14's command today) or re-record `blocked(<symbol>)`
+per part at `11cd443`. Concrete assertion if carried: far from a
+linked scanner, `ctl screen` parses the inventory rows, `ctl
+click-slot <row>` answers with that inventory's parsed contents and
+no FE moves, with `SELFTEST=tabletlist` inverting it. Standing rule
+first at every new pin: re-verify the tier verdicts (slice 25, a
+per-instance container is the missing symbol) and the dump module's
+`blocked(no Screen module block)` (slice 26). The scanner GUI's
+compact/cycle/visible-size stay `blocked(no list widget)` (slice 22);
+XNet stays out; the `modular_storage` recipe stays
+`blocked(rftoolsbase:machine_frame)` until the rftoolsbase port is
+re-cut at `11cd443` (its package still pins the retired `0a875da`).
+
 ## Verification
 
 Skills: superpowers/using-superpowers, writing-plans, test-driven-development, systematic-debugging, verification-before-completion; BeautifulRust/rust-best-practices, rust-port
@@ -4796,6 +4984,45 @@ Skills: superpowers/using-superpowers, writing-plans, test-driven-development, s
 Full evidence in [`VALIDATION.md`](VALIDATION.md); the e2e logs are in
 `ports/_shared/evidence/rftoolsstorage-e2e/` (the game legs) and
 `ports/_shared/evidence/rftoolsstorage/` (the ladder, package and fits).
+
+**Slice 28 — the tablet's screen clicks (2026-12-12, pin `11cd443`, version 0.2.26)**
+
+| Step | Command | Result |
+|---|---|---|
+| Derivation (verify-first) | upstream `TabletItem` (RFToolsBase @ `40884671`) + `StorageControlModuleItem.openGui` + `GuiStorageScanner`/`StorageScannerContainer`/`requestStack` at `fc1b18a7`, McJtyLib `BlockRender` @ `68c94f26`, pin surface (`menu_clicked`, `MenuRef::slot`, `menu_set_items`) | per-part verdicts cited (`tabletclick-11cd443/verify-first.log`); item-row click carried, list/GUI/screen-module/craftable parts `blocked(...)`; clones deleted after recording |
+| Red proof (rules) | `cargo test` with `tablet_click` stubbed to `None` | **FAILED. 104 passed; 1 failed**, `TEST_EXIT:101` (`tabletclick-11cd443/slice28-red.log`) — `left: None` against `Some(Stack)` |
+| Runtime + glue tests | `cargo test` (slot, remote forwarded, `BUILD_LOCAL` unset) | **105 passed**, 0 failed, `TEST_EXIT:0` (`slice28-test.log`, `sdk-test.log` refreshed) |
+| Lints | `cargo clippy --all-targets -- -D warnings` (slot, remote forwarded) | `CLIPPY_EXIT:0`, 0 warnings (`slice28-clippy.log`) |
+| Formatting | `rustfmt --edition 2024 --check src/{lib,support,runtime}.rs` (slot, remote forwarded) | `FMT_EXIT:0` (`slice28-fmt.log`) |
+| SDK gate | `cargo horizon-mod check` (`BUILD_LOCAL=1`, local) | `TREE_CHECK_EXIT:0` — *"uses 637 items of the API … Made for 11cd443."* (`slice28-build.log`) |
+| Package | `rm -f Cargo.lock && cargo horizon-mod build`, twice in one slot run (`BUILD_LOCAL=1`, local) | **157,658 B**, SHA-256 `6f005e152f040f213c2ecd2446961bff6ad1041673bba1f7dd7e3002cb0708c4`, **`cmp`-identical** (`slice28-build.log`) |
+| Package check | `cargo horizon-mod check rftoolsstorage.hmod` | `rftoolsstorage 0.2.26 (native-mod, format native-1/11cd443…/e59da90…, for 26.3)`, **157,658 bytes**, `FILE_CHECK_EXIT:0` (`slice28-build.log`) |
+| Entries | `unzip -l rftoolsstorage.hmod` | **76 files**, no `Cargo.lock` |
+| fits, the pin | `cargo horizon-mod fits … --build 11cd4438…38be` | `11cd443  made for`, `FITS_PIN_EXIT:0` |
+| fits, another build | `cargo horizon-mod fits … --build 0b14f8ac…ca4` | `FITS_OTHER_EXIT:1` — 9 items removed at that build; correctly refused |
+| launcher build | `BUILD_LOCAL=1 ports/tools/launcher-game.sh build rftoolsstorage` | exit 0 (`native-11cd443-6f005e152f04…`, game built 19:32 from the 0.2.26 package) |
+| in game | `build-slot.sh e2e … -- bash tools/e2e.sh` (`CONTROL_GAME=`, `BUILD_LOCAL=1`) | **PASS** + `EXIT:0` (`rftoolsstorage-e2e/e2e-tabletclick.log`) — far tablet: `ctl screen` slot 300 stone x64 parsed exact; plain click pulled 64 (4800 FE, stone +64, rows refreshed empty), shift-click pulled 1 (4890, rows x63), right-click pulled 64 (stone +64), poor click refused at the stack price (costs 100, have 5; nothing moved), second scanner 5800 throughout; every earlier phase green in the same run |
+| control | the same leg on the Nightly without the package | **FAIL** + `EXIT:1` (`{"error":"unknown item rftoolsstorage:storage_scanner"}`) (`e2e-tabletclick-control.log`) |
+| selftest | `SELFTEST=tabletclick` (asserts the plain click pulled 1 at the tenth price) | **FAIL** + `EXIT:1` — *"the plain click pulled '… pulled 64 minecraft:stone (4800/50000 FE)' and charged 100 FE, so this inverted assertion fails as it must"* (`e2e-tabletclick-selftest.log`) |
+| e2e gate | `check-e2e-logs.py rftoolsstorage-e2e --strict` and `check-e2e-logs.py rftoolsstorage --strict` | `logs=93 ok=93` and `logs=11 ok=11`, both exit 0 |
+| slice gate | `check-slice.py rftoolsstorage --strict` | `ok rftoolsstorage: pin, ladder, both verdicts, notes`, exit 0 |
+| package gate | `verify-sdk-package.py rftoolsstorage` | `1/1 package(s) verified`, exit 0 (`package matches the tree`, R9) |
+| recipe types | `check-recipe-types.py rftoolsstorage` | `rftoolsstorage: ok`, exit 0 |
+| skills gate | `check-skills.py --notes ports/rftoolsstorage --strict` | PASS |
+
+Scoped `BUILD_LOCAL=1` (local, slices 24–27 precedent): horizon-mod
+check/build/fits, launcher build, e2e legs — the e2e script launches
+`--offscreen`, so it stays local under the 2026-12-12 ruling.
+Unit/clippy/fmt ran forwarded to the remote slot with `BUILD_LOCAL`
+unset. Finish-only respawn: the first agent completed derivation, TDD,
+the package and all three game legs before dying; this pass verified
+those artifacts, refreshed `sdk-test.log`, added the missing PASS
+clause to `tools/e2e.sh` (trap 1 above), and re-ran both strict gates
+fresh rather than re-queueing green legs. A second finish-only respawn
+(provider switch) re-verified the package sha256 and all three game-leg
+`EXIT:` lines, added `VALIDATION.md` §0zb and this header bump, and
+re-ran both strict gates plus `verify-sdk-package` fresh — all exit 0 —
+without redoing any green step.
 
 **Slice 27 — the Tag scan sort (2026-12-12, pin `11cd443`, version 0.2.25)**
 

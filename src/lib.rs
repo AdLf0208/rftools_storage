@@ -32,13 +32,16 @@ pub mod runtime;
 mod support;
 
 use mod_api::{
-    self, BlockDropsEvent, Flow, Hooks, HostSide, LevelHost, PlayerContainerOpenEvent,
-    RegisterCommandsEvent, Registrar, RegistrationContext, RightClickBlockEvent,
-    RunModCommandEvent, ServerHost,
+    self, BlockDropsEvent, Flow, Hooks, HostSide, LevelHost, MenuClickedEvent, MenuClosedEvent,
+    PlayerContainerOpenEvent, RegisterCommandsEvent, Registrar, RegistrationContext,
+    RightClickBlockEvent, RunModCommandEvent, ServerHost,
 };
 
-/// The mod holds no state of its own: the storage is the block entity's saved
-/// compound and its container slots, and everything else is derived per click.
+/// The mod holds no world state of its own: the storage is the block entity's
+/// saved compound and its container slots, and everything else is derived per
+/// click. The one transient exception is the tablet menu's window registry in
+/// `support` (one window id a player, cleared on close), which tells the
+/// tablet's row clicks from clicks in any other native menu.
 #[derive(Default)]
 struct Mod;
 
@@ -84,5 +87,17 @@ impl Hooks for Mod {
         event: &mut PlayerContainerOpenEvent<'_>,
     ) {
         support::on_player_container_open(host, event);
+    }
+
+    /// A click in the tablet's menu: a row slot runs the scanner GUI's
+    /// item-row request (slice 28). Native-menu clicks move nothing by
+    /// themselves; this hook is the whole of the click.
+    fn menu_clicked(&self, host: &mut dyn ServerHost, event: &mut MenuClickedEvent) {
+        support::on_menu_clicked(host, event);
+    }
+
+    /// The tablet menu closed: forget its window id.
+    fn menu_closed(&self, host: &mut dyn ServerHost, event: &mut MenuClosedEvent) {
+        support::on_menu_closed(host, event);
     }
 }

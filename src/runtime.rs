@@ -2010,6 +2010,52 @@ pub fn tablet_cycle_line(block: &str, at: [i32; 3], current: usize, total: usize
     )
 }
 
+/// What a click on a tablet menu row asks the linked scanner for
+/// (`GuiStorageScanner`'s item-row `select` → `PacketRequestItem` →
+/// `requestStack`): a plain click asks for a whole stack
+/// (`amount == -1`), a sneak-click for one item (`amount == 1`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TabletClick {
+    /// A plain pickup click on the row: one whole stack (`amount == -1`,
+    /// the full `rfPerRequest`), either button — upstream's widget fires
+    /// its `select` on any button.
+    Stack,
+    /// A shift-click on the row: one item (`amount == 1`, a tenth of
+    /// `rfPerRequest`). Upstream reads the sneak key at click time; the
+    /// pin's menu click carries no sneak bit, so the shift-click packet
+    /// (mode 1) is the distinct gesture it can hear.
+    Single,
+}
+
+/// Classify a click in the tablet's menu (`menu_clicked`: the packet
+/// `slot`, `button` and `mode`) as a row request, or `None` when the
+/// click is not one — outside the `rows` display slots, or a mode the
+/// GUI has no row action for (swap, clone, throw, drag, pickup-all).
+/// `mode` is `ClickType`'s id: 0 pickup, 1 quick move (shift-click).
+#[must_use]
+pub fn tablet_click(slot: i32, button: i32, mode: i32, rows: usize) -> Option<TabletClick> {
+    let slot = usize::try_from(slot).ok()?;
+    if slot >= rows || !(0..=1).contains(&button) {
+        return None;
+    }
+    match mode {
+        0 => Some(TabletClick::Stack),
+        1 => Some(TabletClick::Single),
+        _ => None,
+    }
+}
+
+/// The explicit count a tablet row click passes to the request path:
+/// `None` for a whole stack (upstream's `amount == -1`, the full
+/// price), `Some(1)` for one item (`amount == 1`, the tenth price).
+#[must_use]
+pub fn tablet_click_explicit(click: TabletClick) -> Option<u32> {
+    match click {
+        TabletClick::Stack => None,
+        TabletClick::Single => Some(1),
+    }
+}
+
 // --- the dump module (slice 26) -------------------------------------------
 //
 // `DumpModuleItem` is a Screen module for the storage scanner (not a modular
@@ -4233,6 +4279,67 @@ mod tests {
             None,
             "no link and nothing in reach refuses"
         );
+    }
+
+    #[test]
+    fn a_plain_tablet_row_click_asks_for_a_whole_stack() {
+        // Upstream's item-row select: a plain click sends amount -1
+        // (a whole stack, the full rfPerRequest), on either button —
+        // the widget ignores the button. A shift-click is the
+        // sneak-click: amount 1, one item at the tenth price.
+        assert_eq!(
+            tablet_click(0, 0, 0, 9),
+            Some(TabletClick::Stack),
+            "a left pickup on row 0 asks for a stack"
+        );
+        assert_eq!(
+            tablet_click(8, 1, 0, 9),
+            Some(TabletClick::Stack),
+            "a right pickup on the last row asks for a stack"
+        );
+        assert_eq!(
+            tablet_click_explicit(TabletClick::Stack),
+            None,
+            "a stack click carries no explicit count (amount -1)"
+        );
+        assert_eq!(
+            request_price(tablet_click_explicit(TabletClick::Stack).is_some()),
+            SCANNER_RF_PER_REQUEST,
+            "a stack click pays the full rfPerRequest"
+        );
+        assert_eq!(
+            tablet_click(0, 0, 1, 9),
+            Some(TabletClick::Single),
+            "a shift-click on a row asks for one item"
+        );
+        assert_eq!(
+            tablet_click_explicit(TabletClick::Single),
+            Some(1),
+            "a single click's explicit count is one (amount 1)"
+        );
+        assert_eq!(
+            request_price(tablet_click_explicit(TabletClick::Single).is_some()),
+            SCANNER_RF_PER_REQUEST / 10,
+            "a single click pays the tenth price"
+        );
+    }
+
+    #[test]
+    fn a_click_outside_the_tablet_rows_is_no_row_request() {
+        // The player's own inventory slots below the menu, outside the
+        // window, and the modes the GUI has no row action for (swap 2,
+        // clone 3, throw 4, drag 5, pickup-all 6) ask for nothing.
+        assert_eq!(tablet_click(-999, 0, 0, 9), None, "outside the window");
+        assert_eq!(tablet_click(9, 0, 0, 9), None, "past the last display row");
+        assert_eq!(tablet_click(18, 0, 0, 9), None, "a player inventory slot");
+        assert_eq!(tablet_click(0, 0, 2, 9), None, "a swap is no row request");
+        assert_eq!(tablet_click(0, 0, 5, 9), None, "a drag is no row request");
+        assert_eq!(
+            tablet_click(0, 0, 6, 9),
+            None,
+            "pickup-all is no row request"
+        );
+        assert_eq!(tablet_click(0, 0, 0, 0), None, "no rows, no request");
     }
 
     #[test]

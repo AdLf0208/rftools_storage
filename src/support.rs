@@ -29,10 +29,10 @@ use mod_api::{
     BlockEntityTickReply, BlockEntityTicksEvent, BlockFace, BlockKey, BlockPart, ClientHost,
     Command, CommandArgumentValue, CommandSource, Compound, Flow, Hand, Host, HostSide,
     HostTransaction, ITEMS, Identifier, InteractionResult, ItemKey, ItemPart, ItemResource,
-    ItemStack, LevelHost, LevelRef, LevelSide, MenuButtonEvent, MenuContainer, MenuPart,
-    MenuReplace, MenuSlotRulesEvent, ModContainer, OnBlockPlacedByEvent, OnDestroyedByPlayerEvent,
-    PermissionLevel, PlayerContainerOpenEvent, PlayerRef, RecipeInput, RecipeMatch,
-    RegisterCommandsEvent, Registrar, RegistrationContext, RightClickBlockEvent,
+    ItemStack, LevelHost, LevelRef, LevelSide, MenuButtonEvent, MenuClickedEvent, MenuClosedEvent,
+    MenuContainer, MenuPart, MenuReplace, MenuSlotRulesEvent, ModContainer, OnBlockPlacedByEvent,
+    OnDestroyedByPlayerEvent, PermissionLevel, PlayerContainerOpenEvent, PlayerRef, RecipeInput,
+    RecipeMatch, RegisterCommandsEvent, Registrar, RegistrationContext, RightClickBlockEvent,
     RunModCommandEvent, Screen, ScreenClickEvent, ScreenDrawEvent, ScreenEvent, ServerHost, Tag,
     TagKey, Text, Transaction, UseItemEvent,
 };
@@ -58,9 +58,10 @@ use crate::runtime::{
     request_out_slot_line, request_price, restored_count, routable_line, routing_target,
     saved_recipes_line, scan_line, scan_positions, scanner_open, scanner_radius, search_name,
     search_namespace, select_recipe, selection_line, slot_accepts, sort_found, sort_found_by_tag,
-    spend_power, star, store_recipe, stored_recipe_line, tablet_active_link, tablet_cycle_index,
-    tablet_cycle_line, tablet_link_line, tablet_link_list, tablet_linked_pos, tablet_list_append,
-    tablet_rows, tablet_stale_line, tablet_target, target_open,
+    spend_power, star, store_recipe, stored_recipe_line, tablet_active_link, tablet_click,
+    tablet_click_explicit, tablet_cycle_index, tablet_cycle_line, tablet_link_line,
+    tablet_link_list, tablet_linked_pos, tablet_list_append, tablet_rows, tablet_stale_line,
+    tablet_target, target_open,
 };
 
 /// The block this slice implements, exactly as the content declares it.
@@ -196,6 +197,40 @@ static SCANNER_KEY: OnceLock<BlockKey> = OnceLock::new();
 /// read-only level host, which cannot name an item, and only this block's own
 /// drop takes the carried contents.
 static ITEM_KEY: OnceLock<ItemKey> = OnceLock::new();
+/// The window id of each player's open tablet menu, recorded when the tablet
+/// opens it and forgotten when it closes (slice 28): `menu_clicked` hears
+/// clicks in every menu a mod opened, so only the recorded window is this
+/// tablet's. Transient by nature — a relaunch forgets it, and the next right
+/// click opens (and records) a fresh menu.
+static TABLET_WINDOWS: OnceLock<Mutex<HashMap<u128, i32>>> = OnceLock::new();
+
+fn tablet_windows() -> &'static Mutex<HashMap<u128, i32>> {
+    TABLET_WINDOWS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn record_tablet_window(uuid: u128, window: i32) {
+    tablet_windows()
+        .lock()
+        .expect("tablet window registry lock poisoned")
+        .insert(uuid, window);
+}
+
+fn forget_tablet_window(uuid: u128, window: i32) {
+    let mut windows = tablet_windows()
+        .lock()
+        .expect("tablet window registry lock poisoned");
+    if windows.get(&uuid) == Some(&window) {
+        windows.remove(&uuid);
+    }
+}
+
+fn is_tablet_window(uuid: u128, window: i32) -> bool {
+    tablet_windows()
+        .lock()
+        .expect("tablet window registry lock poisoned")
+        .get(&uuid)
+        == Some(&window)
+}
 
 fn block_key() -> BlockKey {
     *BLOCK_KEY
@@ -592,11 +627,160 @@ fn tablet_use(host: HostSide<'_>, event: &mut UseItemEvent<'_>) -> Option<Intera
         slots,
         MenuReplace::CloseFirst,
     );
-    if !matches!(opened, Ok(Some(_))) {
-        tablet_tell(host, player, "the tablet could not open its screen");
-        return Some(InteractionResult::Fail);
+    match opened {
+        Ok(Some(window)) => {
+            // The click hook hears every native menu; only clicks in this
+            // recorded window are the tablet screen's row clicks (slice 28).
+            record_tablet_window(event.player, window);
+            Some(InteractionResult::Success)
+        }
+        _ => {
+            tablet_tell(host, player, "the tablet could not open its screen");
+            Some(InteractionResult::Fail)
+        }
     }
-    Some(InteractionResult::Success)
+}
+
+/// A `tablet_scanner` stack in the player's inventory, for the click hook:
+/// the selected slot's tablet first (the one that opened the menu), else the
+/// first tablet found. `None` when the player carries no tablet at all.
+fn tablet_in_inventory(host: &dyn Host, player: PlayerRef) -> Option<ItemStack> {
+    let selected = player.selected_slot(host);
+    let mut fallback = None;
+    for (at, stack) in player.inventory_slots(host)? {
+        if stack.item().id(host) != TABLET {
+            continue;
+        }
+        if selected == usize::try_from(at).ok() {
+            return Some(stack);
+        }
+        fallback.get_or_insert(stack);
+    }
+    fallback
+}
+
+/// A click in a menu a mod opened (`menu_clicked`, slice 28): the pin's
+/// native menus move nothing on a click — each reaches the mod — so a click
+/// on a tablet row slot runs the GUI's own item-row rule
+/// (`GuiStorageScanner`'s `select` → `requestStack`: a plain click a whole
+/// stack at `rfPerRequest`, a shift-click one item at the tenth price) and
+/// the menu is refreshed from a free recount, as the GUI refreshes its list
+/// after a request. Only the tablet's recorded window is heard; clicks in
+/// any other menu, on the player's own slots, or in a mode with no row
+/// action do nothing.
+pub(crate) fn on_menu_clicked(host: &mut dyn ServerHost, event: &mut MenuClickedEvent) {
+    if !is_tablet_window(event.uuid, event.window) {
+        return;
+    }
+    let Some(click) = tablet_click(event.slot, event.button, event.mode, TABLET_SLOTS) else {
+        return;
+    };
+    let Ok(slot) = usize::try_from(event.slot) else {
+        return;
+    };
+    let Some(player) = host.player(event.uuid) else {
+        return;
+    };
+    let Some(menu) = host.menu(event.uuid, event.window) else {
+        return;
+    };
+    let Some(Some(stack)) = menu.slot(&*host, slot) else {
+        return;
+    };
+    let Some(level) = host.level(host.dimension()) else {
+        return;
+    };
+    let permission =
+        PermissionLevel::from_level(i32::from(player.permission_level(&*host).unwrap_or(0)));
+    let source = CommandSource::Player { player, permission };
+    // The scanner the menu was opened for: the linked cell in the tablet the
+    // player carries (its list and active cell, slice 20/21), else the
+    // nearest scanner in reach — the same resolution `tablet_use` makes.
+    let Some(tablet) = tablet_in_inventory(&*host, player) else {
+        return;
+    };
+    let linked = tablet_link(&tablet);
+    let linked_is_scanner = linked.is_some_and(|pos| is_scanner(&*host, pos));
+    let nearest = if linked.is_none() {
+        nearest_scanner(host, player, &source, level)
+    } else {
+        None
+    };
+    let Some(target) = tablet_target(linked, linked_is_scanner, nearest) else {
+        tablet_tell(host, player, "no scanner network in range");
+        return;
+    };
+    let at = match target {
+        TabletTarget::Linked(at) | TabletTarget::Nearest(at) => at,
+        TabletTarget::Stale(at) => {
+            let line = tablet_stale_line(&block_id_at(&*host, at));
+            tablet_tell(host, player, &line);
+            return;
+        }
+    };
+    if !may_touch(host, &source, level, at) {
+        tablet_tell(
+            host,
+            player,
+            &format!(
+                "You must be an operator or within {:.0} blocks of the storage.",
+                INSPECT_RANGE
+            ),
+        );
+        return;
+    }
+    // The GUI's row click is `requestStack` (slice 7's command path): the
+    // plain/shift choice is only its amount — no count (whole stack, full
+    // price) or one item (the tenth price) — and every refusal it answers
+    // (no power, out slot, nothing to pull) charges and moves nothing.
+    let line = request_readout(host, &source, at, &stack, tablet_click_explicit(click));
+    tablet_tell(host, player, &line);
+    if line.contains(": pulled ") {
+        refresh_tablet_menu(host, &source, at, event.uuid, event.window);
+    }
+}
+
+/// The tablet menu after a row click pulled something: a free recount of the
+/// scanner's box (a listing is not a request — upstream's GUI refreshes its
+/// list after `requestItem` without a second charge) written back through
+/// `menu_set_items`, so the rows name what is left. The title keeps the
+/// open-time scan reply and its FE; the buffer's truth is the saved compound
+/// and the `pulled …` line the click answered.
+fn refresh_tablet_menu(
+    host: &mut dyn ServerHost,
+    source: &CommandSource,
+    at: [i32; 3],
+    uuid: u128,
+    window: i32,
+) {
+    let Some(entity) = scanner_entity(&*host, at) else {
+        return;
+    };
+    let data = entity.data(&*host);
+    let radius = saved_radius(data.as_ref());
+    let sort = saved_sort(data.as_ref());
+    let Some(level) = host.level(host.dimension()) else {
+        return;
+    };
+    let order = walk_candidates(host, level, at, radius, data.as_ref());
+    let found = scan_found(host, Driver::Caller(source), at, &order, "");
+    let found = sorted_found(host, sort, &found);
+    let mut slots: Vec<Option<ItemStack>> = vec![None; TABLET_SLOTS];
+    for (slot, entry) in found.into_iter().take(TABLET_SLOTS).enumerate() {
+        if let Some(key) = Identifier::parse(&entry.item)
+            .ok()
+            .and_then(|id| host.item_key(&id))
+        {
+            slots[slot] = ItemStack::new(key, entry.count);
+        }
+    }
+    let _ = host.menu_set_items(uuid, window, slots);
+}
+
+/// The tablet menu closed: forget its window so a later menu that reuses the
+/// id is not mistaken for the tablet screen.
+pub(crate) fn on_menu_closed(_host: &mut dyn ServerHost, event: &mut MenuClosedEvent) {
+    forget_tablet_window(event.uuid, event.window);
 }
 
 /// The tablet's saved link state from its `minecraft:custom_data`

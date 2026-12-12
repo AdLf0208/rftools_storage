@@ -2,9 +2,10 @@
 
 Slice 1 (the `modular_storage` block with a tier-1 storage module).
 
-**Version 0.2.25 is the current SDK package (2026-12-12):** one flat `.hmod`, SDK
+**Version 0.2.26 is the current SDK package (2026-12-12):** one flat `.hmod`, SDK
 nightly `11cd4438f756aa5ed1fb90802dfde0cf7a9e38be`, mixins
-`e59da9094f0c2fdda6c627fe9eff22dec6a906f0`. **§0za is slice 27's evidence (the
+`e59da9094f0c2fdda6c627fe9eff22dec6a906f0`. **§0zb is slice 28's evidence (the
+tablet's screen clicks)**; **§0za is slice 27's evidence (the
 Tag scan sort)**; **§0z is slice 26's evidence (the
 dump module)**; **§0y is slice 25's evidence (the
 storage tiers 2–4 and remote module re-derived; no version change)**;
@@ -35,6 +36,45 @@ history. The 0.2.x `tools/e2e.sh` runs on a launcher-built game
 Every command below ran through `ports/tools/build-slot.sh` (a lease per step);
 in 0.1.0 compile steps forwarded to the second machine and game legs ran locally
 because the script uses `--offscreen`.
+
+## 0zb. The tablet's screen clicks — version 0.2.26 (2026-12-12, pin 11cd443)
+
+Slice 28 closes slice 27's next-slice gap (derivation first, deviation 32
+and traps in `notes.md`, "Slice 28"): far from a linked scanner, the
+tablet menu's rows answer clicks — a plain or right pickup pulls a whole
+stack for one `rfPerRequest`, a shift-click pulls one item at the tenth
+price, a below-price click refuses with nothing moved, and a delivery
+refreshes the rows for free. The list/GUI/screen-module/craftable parts
+stay `blocked(...)` per part. Finish-only respawns adopted the verified
+derivation/TDD/package and the three game legs without redoing them;
+this section and the fresh strict gates are the completion pass.
+
+| Step | Command | Result | Log |
+|---|---|---|---|
+| derivation | upstream `TabletItem` (RFToolsBase @ `40884671`) + `StorageControlModuleItem.openGui` + `GuiStorageScanner`/`StorageScannerContainer`/`requestStack` at `fc1b18a7`, McJtyLib `BlockRender` @ `68c94f26`, pin surface (`menu_clicked`, `MenuRef::slot`, `menu_set_items`) | per-part verdicts cited; item-row click carried, list/GUI/screen-module/craftable parts `blocked(...)`; clones deleted after recording | `tabletclick-11cd443/verify-first.log` |
+| red proof (rules) | `cargo test` with `tablet_click` stubbed to `None` | **FAILED. 104 passed; 1 failed**, `TEST_EXIT:101` — `left: None` against `Some(Stack)` | `tabletclick-11cd443/slice28-red.log` |
+| tests | `cargo test` (slot, remote forwarded, `BUILD_LOCAL` unset) | **105 passed**, 0 failed, `TEST_EXIT:0`; `sdk-test.log` refreshed | `tabletclick-11cd443/slice28-test.log` |
+| lints | `cargo clippy --all-targets -- -D warnings` (slot, remote forwarded) | `CLIPPY_EXIT:0`, 0 warnings | `tabletclick-11cd443/slice28-clippy.log` |
+| format | `rustfmt --edition 2024 --check src/{lib,support,runtime}.rs` (slot, remote forwarded) | `FMT_EXIT:0` | `tabletclick-11cd443/slice28-fmt.log` |
+| SDK gate | `cargo horizon-mod check` (`BUILD_LOCAL=1`, local) | `TREE_CHECK_EXIT:0` — *"…uses 637 items of the API … Made for 11cd443."* | `tabletclick-11cd443/slice28-build.log` |
+| package | `rm -f Cargo.lock && cargo horizon-mod build`, twice in one slot run (`BUILD_LOCAL=1`, local) | **157,658 B**, SHA-256 `6f005e152f040f213c2ecd2446961bff6ad1041673bba1f7dd7e3002cb0708c4`, **`cmp`-identical** | `tabletclick-11cd443/slice28-build.log` |
+| package check | `cargo horizon-mod check rftoolsstorage.hmod` | `rftoolsstorage 0.2.26 (native-mod, format native-1/11cd443…/e59da90…, for 26.3)`, **157,658 bytes**, `FILE_CHECK_EXIT:0` | `tabletclick-11cd443/slice28-build.log` |
+| entries | `unzip -l rftoolsstorage.hmod` | **76 files**, no `Cargo.lock` | `tabletclick-11cd443/slice28-build.log` |
+| fits, the pin | `cargo horizon-mod fits … --build 11cd4438f756aa5ed1fb90802dfde0cf7a9e38be` | `11cd443  made for`, `FITS_PIN_EXIT:0` | `tabletclick-11cd443/slice28-build.log` |
+| fits, another build | `cargo horizon-mod fits … --build 0b14f8acfd97fa2c750e42795249dcc981178ca4` | `FITS_OTHER_EXIT:1` — 9 items removed at that build; correctly refused | `tabletclick-11cd443/slice28-build.log` |
+| launcher build | `BUILD_LOCAL=1 ports/tools/launcher-game.sh build rftoolsstorage` | exit 0 (`native-11cd443-6f005e152f04…`, game built 19:32 from the 0.2.26 package) | `tabletclick-11cd443/slice28-build.log` (notes §Verification) |
+| in game | `build-slot.sh e2e … -- bash tools/e2e.sh` (`CONTROL_GAME=`, `BUILD_LOCAL=1`) | **PASS** + `EXIT:0` — far tablet: `ctl screen` slot 300 stone x64 parsed exact; plain click pulled 64 (4800 FE, stone +64, rows refreshed empty), shift-click pulled 1 (4890, rows x63), right-click pulled 64 (stone +64), poor click refused at the stack price (costs 100, have 5; nothing moved), second scanner 5800 throughout; every earlier phase green in the same run | `rftoolsstorage-e2e/e2e-tabletclick.log` |
+| control | the same leg on the Nightly without the package | **FAIL** + `EXIT:1` (`{"error":"unknown item rftoolsstorage:storage_scanner"}`) | `rftoolsstorage-e2e/e2e-tabletclick-control.log` |
+| selftest | `SELFTEST=tabletclick` (asserts the plain click pulled 1 at the tenth price) | **FAIL** + `EXIT:1` — *"the plain click pulled '… pulled 64 minecraft:stone (4800/50000 FE)' and charged 100 FE, so this inverted assertion fails as it must"* | `rftoolsstorage-e2e/e2e-tabletclick-selftest.log` |
+| e2e gate | `check-e2e-logs.py rftoolsstorage-e2e --strict`; `check-e2e-logs.py rftoolsstorage --strict` | `logs=93 ok=93` and `logs=11 ok=11`, both exit 0 (re-run fresh in the finish-only pass) | — |
+| slice gate | `check-slice.py rftoolsstorage --strict` | `ok rftoolsstorage: pin, ladder, both verdicts, notes`, exit 0 (fresh) | — |
+| package gate | `verify-sdk-package.py rftoolsstorage` | `1/1 package(s) verified`, exit 0 (`package matches the tree`, `105 passed` via refreshed `sdk-test.log`, R9) | — |
+| recipe types | `check-recipe-types.py rftoolsstorage` | `rftoolsstorage: ok`, exit 0 | — |
+| skills gate | `check-skills.py --notes ports/rftoolsstorage --strict` | PASS, exit 0 | — |
+
+Scoped `BUILD_LOCAL=1` steps: `cargo horizon-mod check/build/fits`, the
+launcher build, and the e2e legs. Unit tests, clippy and fmt ran forwarded
+to the remote slot with `BUILD_LOCAL` unset (2026-12-12 ruling).
 
 ## 0za. The Tag scan sort — version 0.2.25 (2026-12-12, pin 11cd443)
 
