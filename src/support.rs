@@ -39,17 +39,18 @@ use mod_api::{
 
 use crate::runtime::{
     Batch, CraftPlan, Delivery, ExportMode, ExportRoute, Found, GiveAmount, Held, INSPECT_RANGE,
-    InjectSlot, InsertCharge, Kind, LEVEL_ADMINS, LockPress, PATTERN_CELLS, RequestCharge,
-    SAVED_RECIPES, SCANNER_AUTO_SLOT, SCANNER_IN_SLOT, SCANNER_MAX_ENERGY, SCANNER_OUT_SLOT,
-    SCANNER_RECEIVE_PER_TICK, SCANNER_RF_PER_INSERT, SCANNER_SLOTS, SLOT_LIMIT, STORAGE_SCANNER,
-    SavedRecipe, Slot, SortingMode, Storage, TARGET_RANGE, TabletTarget, card_accepts,
-    carried_slot_in, clamp_radius, contents_line, contents_refused_line, contents_row,
-    craft_failed_line, craft_plan, craft_sets, crafted_line, delivery_counts, empty_pattern_line,
-    export_line, export_route, gave_line, give_amount, give_nothing_line, give_price, inject_plan,
-    injectable_at, insert_amount, insert_charge, insert_line, insert_nothing_line,
-    insert_partial_line, insert_price, is_modular_storage, is_routable, is_storage_scanner,
-    loaded_recipe_line, lock_press, matches_search, may_inspect, merge_counts, missing_line,
-    module_id, module_tier, no_power_line, no_recipe_line, no_routable_line, no_saved_recipe_line,
+    InjectSlot, InsertCharge, Kind, LEVEL_ADMINS, LockPress, OrderMove, PATTERN_CELLS,
+    RequestCharge, SAVED_RECIPES, SCANNER_AUTO_SLOT, SCANNER_IN_SLOT, SCANNER_MAX_ENERGY,
+    SCANNER_OUT_SLOT, SCANNER_RECEIVE_PER_TICK, SCANNER_RF_PER_INSERT, SCANNER_SLOTS, SLOT_LIMIT,
+    STORAGE_SCANNER, SavedRecipe, Slot, SortingMode, Storage, TARGET_RANGE, TabletTarget,
+    apply_order_move, card_accepts, carried_slot_in, clamp_radius, contents_line,
+    contents_refused_line, contents_row, craft_failed_line, craft_plan, craft_sets, crafted_line,
+    delivery_counts, empty_pattern_line, export_line, export_route, gave_line, give_amount,
+    give_nothing_line, give_price, in_scan_box, inject_plan, injectable_at, insert_amount,
+    insert_charge, insert_line, insert_nothing_line, insert_partial_line, insert_price,
+    is_modular_storage, is_routable, is_storage_scanner, loaded_recipe_line, lock_press,
+    matches_search, may_inspect, merge_counts, merge_saved_order, missing_line, module_id,
+    module_tier, no_power_line, no_recipe_line, no_routable_line, no_saved_recipe_line, order_line,
     out_slot_room, pattern_line, pattern_locked_line, pattern_needs, request_amount,
     request_charge, request_line, request_no_power_line, request_nothing_line,
     request_out_slot_line, request_price, restored_count, routable_line, routing_target,
@@ -88,6 +89,13 @@ const KEY_EXPORT: &str = "exportc";
 /// Upstream keeps that field transient; this port saves it with the block so a
 /// relaunch does not silently change where items go (notes.md, deviation 11).
 const KEY_SELECTED: &str = "selected";
+/// The saved compound key of the scanner's inventory list: upstream's
+/// `inventories` list (`StorageScannerTileEntity.inventories`, saved under
+/// `"inventories"` and loaded back in list order), one `{c: [I; x, y, z]}`
+/// compound a cell. It is the walk order every routing path follows, and the
+/// list the GUI's up/top/down/bottom/remove buttons reorder (slice 23). The
+/// key is absent until the first refresh materialises it.
+const KEY_INVENTORIES: &str = "inventories";
 /// The saved compound key of a machine's FE buffer: the name the game's own
 /// energy handler reads and writes (`ModEnergyBuffer`).
 const KEY_ENERGY: &str = "energy";
@@ -2038,11 +2046,11 @@ fn saved_sort(data: Option<&Compound>) -> SortingMode {
 /// fresh scanner routes nothing. An entry with no `c`, a short array or a
 /// repeated cell is skipped, as `BlockPosTools.read` drops an unreadable one and
 /// upstream's set holds a position once.
-fn saved_routable(data: Option<&Compound>) -> Vec<[i32; 3]> {
-    let Some(Tag::List(entries)) = field(data, KEY_ROUTABLE) else {
-        return Vec::new();
+fn saved_cell_list(data: Option<&Compound>, key: &str) -> Option<Vec<[i32; 3]>> {
+    let Some(Tag::List(entries)) = field(data, key) else {
+        return None;
     };
-    let mut set: Vec<[i32; 3]> = Vec::with_capacity(entries.len());
+    let mut cells: Vec<[i32; 3]> = Vec::with_capacity(entries.len());
     for entry in entries {
         let Some(Tag::IntArray(xyz)) = entry.get("c") else {
             continue;
@@ -2052,22 +2060,42 @@ fn saved_routable(data: Option<&Compound>) -> Vec<[i32; 3]> {
             _ => continue,
         };
         let cell = [x, y, z];
-        if !set.contains(&cell) {
-            set.push(cell);
+        if !cells.contains(&cell) {
+            cells.push(cell);
         }
     }
-    set
+    Some(cells)
+}
+
+/// The saved shape of a cell list (`routable`, `inventories`): one
+/// `{c: [I; x, y, z]}` compound a cell, the shape [`saved_cell_list`] reads.
+fn cell_list_tag(cells: &[[i32; 3]]) -> Tag {
+    let entries = cells
+        .iter()
+        .map(|cell| Tag::compound([("c", Tag::IntArray(cell.to_vec()))]))
+        .collect();
+    Tag::List(entries)
+}
+
+fn saved_routable(data: Option<&Compound>) -> Vec<[i32; 3]> {
+    saved_cell_list(data, KEY_ROUTABLE).unwrap_or_default()
 }
 
 /// The saved shape of a routable set: the same `routable` list
 /// [`saved_routable`] reads, so a block keeps its stars across a relaunch and a
 /// foreign save reads back unchanged (upstream's `saveAdditional`).
 fn routable_tag(set: &[[i32; 3]]) -> Tag {
-    let entries = set
-        .iter()
-        .map(|cell| Tag::compound([("c", Tag::IntArray(cell.to_vec()))]))
-        .collect();
-    Tag::List(entries)
+    cell_list_tag(set)
+}
+
+/// The scanner's saved inventory list ([`KEY_INVENTORIES`]), in the order the
+/// walks follow it. `None` until a refresh has materialised one — a scanner
+/// saved before slice 23, or never scanned, has no list, and its walks use
+/// the box order as they did before. A present-but-empty list is `Some` of
+/// nothing: every row was removed, and the tick walks nowhere until a refresh
+/// re-finds the cells (upstream's removed rows stay out until the next scan).
+fn saved_inventories(data: Option<&Compound>) -> Option<Vec<[i32; 3]>> {
+    saved_cell_list(data, KEY_INVENTORIES)
 }
 
 /// The scanner's saved export choice (`StorageScannerData.exportC` under the
@@ -2099,6 +2127,99 @@ fn selection_tag(at: [i32; 3]) -> Tag {
     Tag::compound([("c", Tag::IntArray(at.to_vec()))])
 }
 
+/// The inventories `findInventories` would record in the box today, in box
+/// order: in the cube, not the scanner's own cell, not another storage
+/// scanner, with an item capability (upstream's row test, `contents_row`).
+/// This is the *structural* list only — no caller authorization and no lock
+/// test: those filter each walk (`may_use_target`, slices 16/19), they do not
+/// un-list a cell, exactly as upstream's saved list keeps a cell its fake
+/// player may not act at until that walk's own test skips it.
+fn structural_inventories(
+    host: &mut dyn ServerHost,
+    level: LevelRef,
+    own: [i32; 3],
+    radius: i32,
+) -> Vec<[i32; 3]> {
+    scan_positions(own, radius)
+        .into_iter()
+        .filter(|at| {
+            *at != own
+                && !scanner_stands(&*host, level, *at)
+                && level.capability(&mut *host, &ITEMS, *at, None).is_some()
+        })
+        .collect()
+}
+
+/// The order a refresh leaves, computed but not saved: the saved list's
+/// still-structural cells in their saved order, then the structural finds the
+/// saved list does not name in box order ([`merge_saved_order`], upstream's
+/// `findInventories` preservation rule).
+fn merged_order(
+    host: &mut dyn ServerHost,
+    level: LevelRef,
+    own: [i32; 3],
+    radius: i32,
+    data: Option<&Compound>,
+) -> Vec<[i32; 3]> {
+    let current = structural_inventories(host, level, own, radius);
+    match saved_inventories(data) {
+        Some(saved) => merge_saved_order(&saved, &current),
+        None => current,
+    }
+}
+
+/// The candidates a walk that does not refresh uses, unsaved: the saved list
+/// as-is (filtered to the box — a radius shrunk since the refresh must not
+/// route outside it), or, when no list was ever materialised, the structural
+/// box order. This is upstream's `getAllInventories` (the `doscan = false`
+/// answer): the tick, the contents view and the routing walks stream it
+/// without refreshing, so a row `order … remove` took out stays out until a
+/// list command refreshes.
+fn walk_candidates(
+    host: &mut dyn ServerHost,
+    level: LevelRef,
+    own: [i32; 3],
+    radius: i32,
+    data: Option<&Compound>,
+) -> Vec<[i32; 3]> {
+    match saved_inventories(data) {
+        Some(saved) => saved
+            .into_iter()
+            .filter(|at| in_scan_box(own, radius, *at))
+            .collect(),
+        None => structural_inventories(host, level, own, radius),
+    }
+}
+
+/// A refresh that saves: [`merged_order`]'s list, written under
+/// [`KEY_INVENTORIES`] when it differs from what the block holds (a first
+/// materialisation writes it too). This is the port's `doscan` — the
+/// list-surface commands refresh (the scan readout, a star on, a selection,
+/// an order move), upstream's `PacketGetInventoryInfo(doscan = true)`; the
+/// routing walks, the contents view and the tick never refresh, as upstream's
+/// `tickServer` never calls `findInventories`.
+fn refreshed_order(
+    host: &mut dyn ServerHost,
+    level: LevelRef,
+    entity: &BlockEntityRef,
+    own: [i32; 3],
+    radius: i32,
+    data: Option<&Compound>,
+) -> Vec<[i32; 3]> {
+    let order = merged_order(host, level, own, radius, data);
+    if saved_inventories(data).as_ref() != Some(&order) {
+        persist_order(host, entity, &order);
+    }
+    order
+}
+
+/// Writes the saved inventory list under [`KEY_INVENTORIES`].
+fn persist_order(host: &mut dyn ServerHost, entity: &BlockEntityRef, order: &[[i32; 3]]) {
+    let mut written = Compound::new();
+    written.insert(KEY_INVENTORIES.into(), cell_list_tag(order));
+    let _ = entity.merge_data(host, written);
+}
+
 /// `/rftoolsstorage scan <pos> [query]`: what the inventories in the scanner's box
 /// hold, filtered by the GUI list's search box when the command names one.
 ///
@@ -2127,13 +2248,15 @@ fn scan_readout(
     let Some(after) = spend_power(stored) else {
         return format!("{block}: {}", no_power_line(stored));
     };
-    let found = scan_found(
-        host,
-        Driver::Caller(source),
-        pos,
-        saved_radius(data.as_ref()),
-        query,
-    );
+    let radius = saved_radius(data.as_ref());
+    // The scan is this port's `doscan`: refresh the saved inventory list
+    // before walking it, so still-valid rows keep their saved order and new
+    // finds append (slice 23). The tick never refreshes.
+    let order = match host.level(host.dimension()) {
+        Some(level) => refreshed_order(host, level, &entity, pos, radius, data.as_ref()),
+        None => Vec::new(),
+    };
+    let found = scan_found(host, Driver::Caller(source), pos, &order, query);
     let found = sort_found(saved_sort(data.as_ref()), &found);
     if let Ok(after) = i32::try_from(after) {
         let mut spent = Compound::new();
@@ -2178,14 +2301,14 @@ fn scan_found(
     host: &mut dyn ServerHost,
     driver: Driver<'_>,
     pos: [i32; 3],
-    radius: i32,
+    order: &[[i32; 3]],
     query: &str,
 ) -> Vec<Found> {
     let Some(level) = host.level(host.dimension()) else {
         return Vec::new();
     };
     let mut entries: Vec<(String, u32)> = Vec::new();
-    for at in scan_positions(pos, radius) {
+    for &at in order {
         if at == pos || level.block(&*host, at) == Some(scanner_key()) {
             continue;
         }
@@ -2263,13 +2386,17 @@ fn contents_readout(
         }
         None => {
             let routable = saved_routable(data.as_ref());
+            // The all row walks the saved list in its order, as upstream's
+            // `getInventoryForBlock` loops `inventories` (slice 23); a listing
+            // refreshes nothing.
+            let candidates = walk_candidates(&mut *host, level, pos, radius, data.as_ref());
             let mut entries = Vec::new();
             for at in scan_targets(
                 &mut *host,
                 level,
                 pos,
-                radius,
                 &routable,
+                &candidates,
                 Driver::Caller(source),
             ) {
                 entries.extend(cell_entries(host, level, at));
@@ -2339,6 +2466,12 @@ fn request_readout(
         return format!("{block}: {}", request_out_slot_line(stored, &held));
     };
     let wanted = wanted.min(room);
+    // The walk follows the saved inventory list in its order (slice 23),
+    // without refreshing it — a request is a list consumer, as upstream's
+    // `requestStack` streams `inventories` as the last scan left it.
+    let candidates = host.level(host.dimension()).map_or_else(Vec::new, |level| {
+        walk_candidates(&mut *host, level, pos, radius, data.as_ref())
+    });
     // The walk and its delivery commit together (the finding's second half): a
     // refused give or a refused out-slot write leaves every inventory as it was,
     // and the price is charged only for what reached its destination.
@@ -2347,8 +2480,8 @@ fn request_readout(
         source,
         RequestWalk {
             own: pos,
-            radius,
             routable: &routable,
+            candidates: &candidates,
             resource: &resource,
             amount: wanted,
             out_slot,
@@ -2380,8 +2513,9 @@ fn request_readout(
 /// console's request (or a refused give) falls back to.
 struct RequestWalk<'a> {
     own: [i32; 3],
-    radius: i32,
     routable: &'a [[i32; 3]],
+    /// The saved inventory list's cells, in the order the walk takes them.
+    candidates: &'a [[i32; 3]],
     resource: &'a ItemResource,
     amount: u32,
     out_slot: u32,
@@ -2403,8 +2537,8 @@ fn deliver_request(
 ) -> Option<u32> {
     let RequestWalk {
         own,
-        radius,
         routable,
+        candidates,
         resource,
         amount,
         out_slot,
@@ -2418,8 +2552,8 @@ fn deliver_request(
         &mut *host,
         level,
         own,
-        radius,
         routable,
+        candidates,
         Driver::Caller(source),
     );
     host.transaction(|host, tx| -> Result<u32, ()> {
@@ -2462,20 +2596,24 @@ fn deliver_request(
     .filter(|pulled| *pulled > 0)
 }
 
-/// The positions a routing walk may use: the scanner's box in scan order, its own
-/// cell and another storage scanner skipped (`injectable_at`, upstream's
-/// `findInventories`), only the cells the player has **starred** (`isRoutable`) —
-/// upstream's `injectStackInternal`/`requestItem` filter — and only those the
-/// driver may use (`may_use_target`: an inventory, not locked, and a cell a player
-/// caller may act at). The scan list itself does not use this: it lists every
-/// inventory in the box, as upstream's `getInventoryForBlock` does with
-/// `starred = false`.
+/// The positions a routing walk may use, in the order `candidates` names
+/// them: the scanner's saved inventory list after its refresh (slice 23 —
+/// upstream's walks stream the saved `inventories` list, never the box), its
+/// own cell and another storage scanner skipped (`injectable_at`, upstream's
+/// `findInventories`), only the cells the player has **starred**
+/// (`isRoutable`) — upstream's `injectStackInternal`/`requestItem` filter —
+/// and only those the driver may use (`may_use_target`: an inventory, not
+/// locked, and a cell a player caller may act at). The scan list itself does
+/// not use this: it lists every inventory in the box, as upstream's
+/// `getInventoryForBlock` does with `starred = false`. A player walk passes
+/// the refreshed order; the tick passes the saved list as-is (or the box when
+/// no list was ever materialised), filtered to the box by its caller.
 fn scan_targets(
     host: &mut dyn ServerHost,
     level: LevelRef,
     own: [i32; 3],
-    radius: i32,
     routable: &[[i32; 3]],
+    candidates: &[[i32; 3]],
     driver: Driver<'_>,
 ) -> Vec<[i32; 3]> {
     // The saved stars as a set, built once per walk: the box holds up to
@@ -2483,7 +2621,7 @@ fn scan_targets(
     // routing-cost finding (a blocked scanner re-walked the box every tick).
     let starred: HashSet<[i32; 3]> = routable.iter().copied().collect();
     let mut targets = Vec::new();
-    for at in scan_positions(own, radius) {
+    for &at in candidates {
         if !routing_target(
             own,
             at,
@@ -2547,13 +2685,18 @@ fn give_readout(
         );
     }
     let resource = ItemResource::of(requested);
+    // The give walks the saved inventory list in its order, unrefreshed
+    // (slice 23), as upstream's `giveToPlayerFromScreen` streams it.
+    let candidates = host.level(host.dimension()).map_or_else(Vec::new, |level| {
+        walk_candidates(&mut *host, level, pos, radius, data.as_ref())
+    });
     let Some(pulled) = pull_to_player(
         host,
         GiveWalk {
             driver: Driver::Caller(source),
             own: pos,
-            radius,
             routable: &routable,
+            candidates: &candidates,
             resource: &resource,
             amount: wanted,
             player: *player,
@@ -2583,8 +2726,9 @@ fn give_readout(
 struct GiveWalk<'a> {
     driver: Driver<'a>,
     own: [i32; 3],
-    radius: i32,
     routable: &'a [[i32; 3]],
+    /// The saved inventory list's cells, in the order the walk takes them.
+    candidates: &'a [[i32; 3]],
     resource: &'a ItemResource,
     amount: u32,
     player: PlayerRef,
@@ -2594,8 +2738,8 @@ fn pull_to_player(host: &mut dyn ServerHost, walk: GiveWalk<'_>) -> Option<u32> 
     let GiveWalk {
         driver,
         own,
-        radius,
         routable,
+        candidates,
         resource,
         amount,
         player,
@@ -2604,7 +2748,7 @@ fn pull_to_player(host: &mut dyn ServerHost, walk: GiveWalk<'_>) -> Option<u32> 
         return None;
     }
     let level = host.level(host.dimension())?;
-    let targets = scan_targets(&mut *host, level, own, radius, routable, driver);
+    let targets = scan_targets(&mut *host, level, own, routable, candidates, driver);
     host.transaction(|host, tx| -> Result<u32, ()> {
         let mut pulled = 0_u32;
         for at in &targets {
@@ -2640,7 +2784,9 @@ struct Inserted {
 /// hands over and how many of it to move.
 struct Insertion<'a> {
     own: [i32; 3],
-    radius: i32,
+    routable: &'a [[i32; 3]],
+    /// The saved inventory list's cells, in the order the walk takes them.
+    candidates: &'a [[i32; 3]],
     resource: &'a ItemResource,
     amount: u32,
 }
@@ -2693,7 +2839,12 @@ fn insert_readout(
             request_no_power_line(stored, price, wanted, &item)
         );
     }
-    if !has_routable(host, Driver::Caller(source), pos, radius, &routable) {
+    // The insert walks the saved inventory list in its order, unrefreshed
+    // (slice 23), as upstream's `injectStackFromScreen` does.
+    let candidates = host.level(host.dimension()).map_or_else(Vec::new, |level| {
+        walk_candidates(&mut *host, level, pos, radius, data.as_ref())
+    });
+    if !has_routable(host, Driver::Caller(source), pos, &routable, &candidates) {
         return format!("{block}: {}", no_routable_line(stored));
     }
     let Some(inserted) = insert_to_inventories(
@@ -2704,11 +2855,11 @@ fn insert_readout(
         &stack,
         &Insertion {
             own: pos,
-            radius,
+            routable: &routable,
+            candidates: &candidates,
             resource: &resource,
             amount: wanted,
         },
-        &routable,
     ) else {
         return format!("{block}: {}", insert_nothing_line(stored, &item));
     };
@@ -2763,13 +2914,13 @@ fn has_routable(
     host: &mut dyn ServerHost,
     driver: Driver<'_>,
     own: [i32; 3],
-    radius: i32,
     routable: &[[i32; 3]],
+    candidates: &[[i32; 3]],
 ) -> bool {
     let Some(level) = host.level(host.dimension()) else {
         return false;
     };
-    !scan_targets(host, level, own, radius, routable, driver).is_empty()
+    !scan_targets(host, level, own, routable, candidates, driver).is_empty()
 }
 
 /// Hands `amount` of `resource` from the player's slot `slot` to the scanned
@@ -2784,11 +2935,11 @@ fn insert_to_inventories(
     slot: u32,
     stack: &ItemStack,
     insertion: &Insertion<'_>,
-    routable: &[[i32; 3]],
 ) -> Option<Inserted> {
     let Insertion {
         own,
-        radius,
+        routable,
+        candidates,
         resource,
         amount,
     } = *insertion;
@@ -2796,7 +2947,7 @@ fn insert_to_inventories(
         return None;
     }
     let level = host.level(host.dimension())?;
-    let targets = scan_targets(&mut *host, level, own, radius, routable, driver);
+    let targets = scan_targets(&mut *host, level, own, routable, candidates, driver);
     host.transaction(|host, tx| -> Result<Inserted, ()> {
         let mut moved = 0_u32;
         for at in &targets {
@@ -2924,8 +3075,13 @@ fn routable_readout(
         return format!("{block}: {tx} {ty} {tz} is not an inventory in the scan box");
     }
     let next = star(&routable, target, on);
+    // Starring is a list-surface command: it refreshes the saved inventory
+    // list first (slice 23), so the cell just starred is on the list the
+    // walks follow, in saved order with new finds appended.
+    let order = merged_order(host, level, pos, radius, data.as_ref());
     let mut written = Compound::new();
     written.insert(KEY_ROUTABLE.into(), routable_tag(&next));
+    written.insert(KEY_INVENTORIES.into(), cell_list_tag(&order));
     let _ = entity.merge_data(host, written);
     format!("{block}: {}", routable_line(target, on))
 }
@@ -2988,10 +3144,66 @@ fn select_readout(
     {
         return format!("{block}: {tx} {ty} {tz} is not an inventory in the scan box");
     }
+    // Selecting a row is a list-surface command: it refreshes the saved
+    // inventory list with the same write (slice 23), as the GUI's list was
+    // refreshed by its last scan before a row could be selected.
+    let order = merged_order(host, level, pos, radius, data.as_ref());
     let mut written = Compound::new();
     written.insert(KEY_SELECTED.into(), selection_tag(target));
+    written.insert(KEY_INVENTORIES.into(), cell_list_tag(&order));
     let _ = entity.merge_data(host, written);
     format!("{block}: {}", selection_line(target))
+}
+
+/// `/rftoolsstorage order <pos> <target> <up|top|down|bottom|remove>`: the
+/// GUI list's ordering buttons (`GuiStorageScanner`'s U/T/D/B/R,
+/// `StorageScannerTileEntity.moveUp/moveTop/moveDown/moveBottom/
+/// removeInventory`) reached through a command, since the port has no list
+/// widget to select a row in — the target cell stands in for the GUI's
+/// selected-row index (`selected - 1`). The move acts on the saved
+/// `inventories` list: a refresh first (still-valid rows keep their order,
+/// new finds append), then [`apply_order_move`]'s clamp-or-move, then the
+/// list is saved back — so the order survives a relaunch and every walk
+/// follows it. A target the scan would not list is refused with the row
+/// refusal; a move at either end is a silent no-op, as upstream's buttons
+/// are disabled there.
+///
+/// No target authorization beyond the dispatcher's scanner gate: reordering
+/// rows touches no inventory's items, and `remove` must stay possible on a
+/// cell since locked or gone — the reason slice 19 un-starred without a
+/// target check. The XNet sub-guard of `removeInventory` is vacuous here
+/// (no XNet feeds this scanner, slice 12 deviation 3).
+fn order_readout(
+    host: &mut dyn ServerHost,
+    pos: [i32; 3],
+    target: [i32; 3],
+    wanted: &str,
+) -> String {
+    let block = block_id_at(&*host, pos);
+    if !is_storage_scanner(&block) {
+        return format!("{block}: not a storage scanner");
+    }
+    let Some(mv) = OrderMove::from_word(wanted) else {
+        return format!("{block}: unknown order move '{wanted}' (up, top, down, bottom, remove)");
+    };
+    let Some(entity) = scanner_entity(&*host, pos) else {
+        return format!("{block}: not a storage scanner");
+    };
+    let data = entity.data(&*host);
+    let radius = saved_radius(data.as_ref());
+    let Some(level) = host.level(host.dimension()) else {
+        return format!("{block}: {}", contents_refused_line(target));
+    };
+    let mut order = merged_order(host, level, pos, radius, data.as_ref());
+    let Some(index) = order.iter().position(|at| *at == target) else {
+        return format!("{block}: {}", contents_refused_line(target));
+    };
+    let index = i32::try_from(index).unwrap_or(i32::MAX);
+    // A clamped move changes nothing upstream (no `setChanged`); the refresh
+    // above still saves, so a first order command materialises the list.
+    let _moved = apply_order_move(&mut order, index, mv);
+    persist_order(host, &entity, &order);
+    format!("{block}: {}", order_line(target, mv))
 }
 
 // --- the crafting grid's pattern and craft-from-storage (slice 15) --------
@@ -3545,6 +3757,10 @@ fn tick_scanner(
     let Some(level) = ticking_level(&*host) else {
         return false;
     };
+    // The tick walks the saved inventory list in its order and never
+    // refreshes it (slice 23): upstream's `tickServer` streams `inventories`
+    // as the last scan left it, removed rows included in their absence.
+    let candidates = walk_candidates(host, level, pos, radius, data);
     let mut left = stored;
     for step in plan {
         let Some(cell) = items.get_mut(step.index()) else {
@@ -3563,7 +3779,7 @@ fn tick_scanner(
             InjectSlot::In => export_route(export, selected),
             InjectSlot::Auto => ExportRoute::Walk,
         };
-        *cell = inject_stack(host, level, pos, radius, &routable, route, stack);
+        *cell = inject_stack(host, level, pos, &routable, &candidates, route, stack);
         left = left.saturating_sub(SCANNER_RF_PER_INSERT);
     }
     if let Tag::Compound(nbt) = saved
@@ -3589,8 +3805,8 @@ fn inject_stack(
     host: &mut dyn ServerHost,
     level: LevelRef,
     own: [i32; 3],
-    radius: i32,
     routable: &[[i32; 3]],
+    candidates: &[[i32; 3]],
     route: ExportRoute,
     stack: ItemStack,
 ) -> Option<ItemStack> {
@@ -3599,9 +3815,14 @@ fn inject_stack(
     // The tick has no player: only a target's vanilla lock can refuse its walk
     // (`Driver::Automation`), and the selected-container route asks the same.
     let targets = match route {
-        ExportRoute::Walk => {
-            scan_targets(&mut *host, level, own, radius, routable, Driver::Automation)
-        }
+        ExportRoute::Walk => scan_targets(
+            &mut *host,
+            level,
+            own,
+            routable,
+            candidates,
+            Driver::Automation,
+        ),
         ExportRoute::Only(at) => {
             if injectable_at(own, at, scanner_stands(&*host, level, at))
                 && level.capability(&mut *host, &ITEMS, at, None).is_some()
@@ -3696,6 +3917,9 @@ pub(crate) fn on_register_commands(event: &mut RegisterCommandsEvent<'_>) {
         "rftoolsstorage select <pos:block_pos> <target:block_pos>",
     ));
     event.commands.push(Command::new(
+        "rftoolsstorage order <pos:block_pos> <target:block_pos> <mode:word>",
+    ));
+    event.commands.push(Command::new(
         "rftoolsstorage request <pos:block_pos> <item:item> [count:integer]",
     ));
     event.commands.push(Command::new(
@@ -3762,7 +3986,7 @@ pub(crate) fn on_run_mod_command(
     let Some(CommandArgumentValue::BlockPos(pos)) = event.command.argument("pos") else {
         feedback(
             host,
-            "usage: /rftoolsstorage info|lock|scan|contents|radius|sort|routable|export|select|request|give|insert|grid|craft|recipes|save|load|tablet <x> <y> <z> …",
+            "usage: /rftoolsstorage info|lock|scan|contents|radius|sort|routable|export|select|order|request|give|insert|grid|craft|recipes|save|load|tablet <x> <y> <z> …",
         );
         return Flow::Cancel;
     };
@@ -4073,6 +4297,24 @@ pub(crate) fn on_run_mod_command(
             };
             select_readout(host, event.source, pos, *target)
         }
+        "order" => {
+            let Some(CommandArgumentValue::BlockPos(target)) = event.command.argument("target")
+            else {
+                feedback(
+                    host,
+                    "usage: /rftoolsstorage order <x> <y> <z> <target x> <target y> <target z> <up|top|down|bottom|remove>",
+                );
+                return Flow::Cancel;
+            };
+            let Some(CommandArgumentValue::String(mode)) = event.command.argument("mode") else {
+                feedback(
+                    host,
+                    "usage: /rftoolsstorage order <x> <y> <z> <target x> <target y> <target z> <up|top|down|bottom|remove>",
+                );
+                return Flow::Cancel;
+            };
+            order_readout(host, pos, *target, mode)
+        }
         _ => return Flow::Continue,
     };
     feedback(host, &line);
@@ -4330,6 +4572,62 @@ mod tests {
         assert_eq!(
             saved_routable(Some(&broken)),
             vec![[1, 2, 3]],
+            "an empty array, a missing `c` and a repeated cell are dropped"
+        );
+    }
+
+    #[test]
+    fn the_inventories_list_round_trips_in_upstreams_shape() {
+        // `saveAdditional`: `tag.put("inventories", list)` in list order, and
+        // `loadAdditional` reads it back in that order — the walk order the
+        // ordering buttons reorder (slice 23). Unlike the routable set, an
+        // absent key is `None` (no list materialised yet), and a present empty
+        // list is `Some` of nothing.
+        let saved = Compound::from_iter([(
+            KEY_INVENTORIES.into(),
+            cell_list_tag(&[[12, 102, 3], [8, 102, 3]]),
+        )]);
+        assert_eq!(
+            saved_inventories(Some(&saved)),
+            Some(vec![[12, 102, 3], [8, 102, 3]]),
+            "the saved list reads back in its saved order"
+        );
+        assert_eq!(
+            cell_list_tag(&[[12, 102, 3]]),
+            Tag::List(vec![Tag::compound([(
+                "c",
+                Tag::IntArray(vec![12, 102, 3])
+            )])]),
+            "the written shape is upstream's `c` int-array compound"
+        );
+        assert_eq!(
+            saved_inventories(None),
+            None,
+            "no compound, no list: the tick walks the box order"
+        );
+        assert_eq!(
+            saved_inventories(Some(&Compound::new())),
+            None,
+            "a compound without the key has no list either"
+        );
+        let empty = Compound::from_iter([(KEY_INVENTORIES.into(), cell_list_tag(&[]))]);
+        assert_eq!(
+            saved_inventories(Some(&empty)),
+            Some(Vec::new()),
+            "a present list with every row removed is some, and empty"
+        );
+        let broken = Compound::from_iter([(
+            KEY_INVENTORIES.into(),
+            Tag::List(vec![
+                Tag::compound([("c", Tag::IntArray(Vec::new()))]),
+                Tag::compound([("c", Tag::IntArray(vec![1, 2, 3]))]),
+                Tag::compound([("d", Tag::IntArray(vec![4, 5, 6]))]),
+                Tag::compound([("c", Tag::IntArray(vec![1, 2, 3]))]),
+            ]),
+        )]);
+        assert_eq!(
+            saved_inventories(Some(&broken)),
+            Some(vec![[1, 2, 3]]),
             "an empty array, a missing `c` and a repeated cell are dropped"
         );
     }

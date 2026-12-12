@@ -185,6 +185,16 @@
 #      first cycled scan saw dirt 32 and charged nothing (MUST end
 #      `FAIL:` + `EXIT:1`).
 #
+#  27. **the scanner list's ordering controls (slice 23)**: up/top/down/bottom/
+#      remove over the scanner's saved `inventories` list (the GUI's U/T/D/B/R
+#      buttons). Two starred chests (A first in box order, B second): `export
+#      first` lands the in-slot stack in A; moving B to the top sends the same
+#      stack to B only; down/bottom/remove reorder or take rows out (a removed
+#      starred row is skipped until a scan refresh re-finds it at the end);
+#      and the saved order survives a relaunch. The inverted
+#      `SCANNERORDER_SELFTEST=1` (also `SELFTEST=scannerorder`) asserts the
+#      export-first stack did NOT land in A (MUST end `FAIL:` + `EXIT:1`).
+#
 # The newly-ported phase's inverted run is **SAVEDRECIPE_SELFTEST=1**: it asserts the
 # loaded recipe did NOT make the sticks (the run MUST end `FAIL:` + `EXIT:1`).
 # CRAFT_SELFTEST=1 does the same for the earlier slicing-grid phase.
@@ -205,7 +215,9 @@
 # and OWNERLESS_SELFTEST=1 for slice 19 (the locked cell's star MUST have been
 # un-removable: the run MUST fail), and TABLETCYCLE_SELFTEST=1 (also
 # SELFTEST=tabletcycle) for slice 21 (the first cycled scan MUST NOT have
-# seen dirt 32 free: the run MUST fail).
+# seen dirt 32 free: the run MUST fail), and SCANNERORDER_SELFTEST=1 (also
+# SELFTEST=scannerorder) for slice 23 (the export-first stack MUST NOT have
+# landed in A: the run MUST fail).
 # COUNTERFACTUAL=1 puts a vanilla barrel where the scanner would be and proves the
 # same commands answer `not a storage scanner` on it. CONTROL_GAME runs the same
 # rig on the Nightly without the package and fails there (`EXIT:1`): the block and
@@ -246,6 +258,7 @@ OWNERLESS_SELFTEST=${OWNERLESS_SELFTEST:-0}
 TABLET_SELFTEST=${TABLET_SELFTEST:-0}
 TABLET_LINK_SELFTEST=${TABLET_LINK_SELFTEST:-0}
 TABLETCYCLE_SELFTEST=${TABLETCYCLE_SELFTEST:-0}
+SCANNERORDER_SELFTEST=${SCANNERORDER_SELFTEST:-0}
 
 SCANNER=rftoolsstorage:storage_scanner
 STORAGE=rftoolsstorage:modular_storage
@@ -351,6 +364,12 @@ select_cmd() { # x y z target-x target-y target-z
     local line
     line=$(reply select "$1" "$2" "$3" "$4" "$5" "$6")
     [ -n "$line" ] || fail "the select command at $1,$2,$3 answered nothing: $(ctl messages 6 | jq -c '.chat')"
+    echo "$line"
+}
+order_cmd() { # x y z target-x target-y target-z move
+    local line
+    line=$(reply order "$1" "$2" "$3" "$4" "$5" "$6" "$7")
+    [ -n "$line" ] || fail "the order command at $1,$2,$3 for $4,$5,$6 $7 answered nothing: $(ctl messages 6 | jq -c '.chat')"
     echo "$line"
 }
 contents_cmd() { # x y z target-x target-y target-z
@@ -1549,6 +1568,18 @@ ctl wait 4
 line=$(radius_cmd "$SX" "$SY" "$SZ" 2)
 echo "radius: $line"
 seed_slots "$SX" "$SY" "$SZ" ''
+# The saved inventory list (slice 23) may still hold this phase's A cell from
+# the slice-5 scan's refresh, ahead of B — upstream's preservation rule. Reset
+# it so the star refresh below materialises the box order this phase asserts
+# (B first in the starred walk).
+ctl command "data remove block $SX $SY $SZ inventories" >/dev/null
+ctl wait 6
+saved=$(data_reply "$SX" "$SY" "$SZ" inventories)
+echo "saved inventories (reset): $saved"
+case "$saved" in
+    *"Found no elements"*) ;;
+    *) fail "the saved inventories list did not reset: $saved" ;;
+esac
 line=$(routable_cmd "$SX" "$SY" "$SZ" "$EXPORT_A" "$SY" "$SZ" on)
 echo "star A: $line"
 line=$(routable_cmd "$SX" "$SY" "$SZ" "$SX" "$SY" "$EXPORT_B" on)
@@ -2693,4 +2724,206 @@ after_first=$(energy_of "$TX" "$TY" "$TZ")
 assert_cycle_scan prev-second minecraft:dirt 32 5800 "$before_first" "$after_first"
 [ "$after_second" = 5800 ] || fail "the second scanner's buffer is $after_second, not 5800 after the prev scan"
 
-echo "PASS: the storage scanner places and reads back with its facing; a fresh one has no power (no power (0/50000 FE)) and reads nothing; at its default radius 1 it finds nothing two blocks away; /rftoolsstorage radius 2 widens the box and the scan answers minecraft:stone 64 for a chest two blocks away while the chest three away (minecraft:dirt 32) is outside it; radius 3 lists both, one entry a kind; every scan costs rfPerRequest (5,000 -> 4,900 -> 4,800 -> 4,700, printed in the reply); THE SCAN FILTER (the GUI's search box) keeps '@minecraft' listing both kinds, narrows 'dirt' to minecraft:dirt 32 and 'stone' to minecraft:stone 64, answers 'empty' for '@nomatch' with the price still paid (4,600), and leaves the unfiltered scan listing both (4,500) as the differential; THE SORT CHOICE orders the list (Amount- = dirt 64, stone 32, Amount+ = stone 32, dirt 64, Name = dirt 64, stone 32, Mod puts rftoolsstorage:storage_module0 after both minecraft kinds), and the saved AMOUNT_DESCENDING mode orders the list after a relaunch too (stone 64, dirt 32); an emptied buffer refuses with no power and reads nothing, and charging it again makes the scan answer again; scan and radius refuse a chest and the modular storage (not a storage scanner); the radius and the buffer survive a relaunch; THE INJECT TICK pushes 64 stone from the in-slot into the empty chest two blocks away so its Items[0] reads minecraft:stone x64 while the buffer drops by exactly one rfPerInsert (5000 -> 4980), and with the buffer at 0 the next stack stays in the slot and the chest keeps its 64, recharging proving the stall was the power (chest 128); the auto slot routes too (chest 160); items the game puts in the container are routed for one rfPerInsert; a stack nothing accepts is still charged one attempt (20 FE pays one, 19 pays none) and stays in the slot; the walk passes a full barrel for the chest behind it; the tick never writes the out slot; THE REQUEST PATH pulls 32 stone from a chest of 128 into the player's inventory (the reference's straight-to-inventory default), leaving the chest at 96 and the buffer at 4,990 for an explicit count, refuses a kind nothing holds and charges nothing, refuses below the price with the price line (costs 10, have 9), sends a ctl command's 16-stone request straight to the player too, and refuses a request whose out slot holds another kind without pulling or charging; THE INSERT PATH pushes the player's 64 stone into the chest two blocks away so its Items[0] reads minecraft:stone x64 and empties the player's stack for exactly one rfPerInsert (5000 -> 4980), inserts an explicit 10 of 64 for one more rfPerInsert, takes only the 32 a nearly-full barrel has room for and charges NOTHING for the partial insert, moves nothing and charges nothing against a full barrel (the player keeps 64), refuses a box with no routable inventory (there are no routable inventories, no charge) and refuses a chest (not a storage scanner); THE GIVE PATH hands the whole stack (64) straight to the player from a chest of 64, empties the chest and charges the FULL rfPerRequest (5000 -> 4900) with the out slot still holding the request counterfactual's dirt (it has no out slot), hands exactly one item with [single] (chest 3 -> 2, buffer 4900 -> 4800), refuses a kind nothing holds and charges nothing, and refuses below the full price with the price line (costs 100, have 99) without touching the chest, and a give on a chest is refused as not a storage scanner; the loot table drops the scanner on a survival break; the modular storage still answers 0/0 empty no module; a barrel answers not a storage scanner to the same commands; and THE ROUTABLE STAR LIST starts empty (a fresh scanner's tick routes its 64 stone nowhere and still pays one rfPerInsert), routes only the starred chest (B takes 64 while the un-starred A stays empty), still lists the un-starred A's 32 dirt in the scan (the star filters routing, not the list), restores the walk when A is re-starred (A 96), and survives a relaunch (the saved list names A, which then takes another stack, 160); THE EXPORT CHOICE (the GUI's 'Export to current container') sends the in-slot's 64 stone only to the selected inventory (B 64, A 0) for one rfPerInsert, follows the list's row (selecting A makes A 64 while B keeps its 64), saves the choice and the selection with the block so both survive a relaunch, does not fall through to the walk from a selected full barrel (the in-slot keeps its 64 and A and B stay at 64), and 'export first' restores the starred walk, which routes the same stack to B (128); THE ROW CONTENTS VIEW (the GUI list's per-row contents) answers 'contents B' with B's 128 stone and 'contents A' with A's 64 at buffer 0 and leaves the buffer at 0 (a listing is not a request), lists only the starred inventories in 'contents all' (un-starring B leaves A's 64 while B's own row still lists its 128, with nothing starred the all row is 'empty', and starring B alone lists 128), and refuses a cell outside the box, the scanner's own cell and an empty cell with 'is not an inventory in the scan box', also free; THE CRAFTING GRID (the jar's ghost pattern and its four craft buttons, carried as the grid and craft commands) reads a fresh block's pattern as empty and refuses a craft, matches the game's own recipe table (a cobblestone cell is no recipe and takes nothing, one plank is the shapeless oak button, two planks in the stick shape are minecraft:stick x4 and the saved grid key holds the two cells), crafts 4 sticks out of the storage for one set and takes exactly one plank a cell (8 -> 6, player 0 -> 4), takes one set for 4 (4 planks) and two for 8 (0 planks, 16 sticks), answers 'missing cell 1: 16 minecraft:oak_planks, cell 4: 16 minecraft:oak_planks' on an empty storage without taking anything and then crafts a whole stack (64 sticks) from 32 planks, takes the player's 2 planks before the storage's 8 (upstream's first-source order) and leaves the storage at 8, refuses an unlocked storage (missing 1 a cell, the storage keeps its 8) and refuses a cell write while unlocked ('lock the storage to change the pattern'), keeps the pattern and crafts again after a relaunch (4 more sticks), and clears with grid clear (the pattern is empty again); THE ACCESS RULE (slice 16: a scanner belongs to whoever placed it, and every cell a walk touches must be one the caller may act at and must carry no vanilla lock) hides a starred but locked chest from the scan, from the all row and from its own row (refused as is not an inventory in the scan box), refuses to star or select it, pulls nothing from it for a request or a give (nothing to pull, nothing to give, chest and buffer unchanged), routes the insert past it into the open chest (64 -> 128, one rfPerInsert) while it keeps its 32 dirt, refuses every cell to an adventure caller (scan empty, the row refused) and lists them again for a creative one, and lists the chest's 32 dirt only after the lock is removed (the differential), with a failed delivery leaving items and FE whole; and THE SIX SAVED RECIPES (slice 17: the GUI list's storeRecipe/selectRecipe slots, the block's recipes key and recipes/save/load) list six empty slots on a fresh storage and refuse a load of an empty one, obey the ghost cells' locked-only rule, store the stick pattern (nine cells, derived output, NBT Items/Result/Keep/Int) into slot 1, name it in the readout, restore the exact cells on load, craft 4 sticks out of the two planks the loaded recipe consumes (sticks 88 -> 92, planks 2 -> 0), keep the list and the cells across a relaunch, overwrite slot 1 with a cobblestone pattern, and refuse an empty pattern, slots 0 and 7 and a barrel; and THE OWNERLESS FIX (slice 19) un-stars a chest that was locked after it was starred (routable off answers while locked and the saved list drops the cell, while routable on stays refused), and a request whose out slot already holds 5 of the same kind hands the player exactly the 10 pulled (chest 128 -> 118, out slot keeps its 5, one tenth-price); and THE TABLET LINK (slice 20) writes a scanner link into the held tablet and, from far where an unlinked tablet refuses, scans the linked cell for one rfPerRequest (title and rows name minecraft:stone 64, buffer 5000 -> 4900), while a stale link — the linked scanner broken to stone — refuses with minecraft:stone: not a storage scanner and opens no screen; and THE TABLET CYCLE (slice 21, the jar IItemCycler hotbar cycle) links two scanners in order (stone 64 at 5,000 FE, dirt 32 at 6,000 FE on the platform east side), refuses a cycle with no link and with stone held, then from far cycles the active scanner (wrap to the first, (1/2)) and each far right click scans exactly the cycled-to scanner for one rfPerRequest with the other buffer untouched (first: title minecraft:stone 64 (4900/50000 FE), rows minecraft:stone x64; second: minecraft:dirt 32 (5900/50000 FE), rows minecraft:dirt x32, first still 4900; wrap to first again (1/2) at 4800; cycle prev wraps back to the second (2/2) at 5800, first still 4800)"
+say "THE ORDERING CONTROLS: up/top/down/bottom/remove over the scanner's saved inventories list"
+# The GUI's U/T/D/B/R buttons (`StorageScannerTileEntity.moveUp/moveTop/
+# moveDown/moveBottom/removeInventory`) over the saved `inventories` list:
+# the walks follow that order, a refresh keeps still-valid rows in it and
+# appends new finds, and a removed row stays out until a refresh re-finds it.
+stand_at "$SX" "$SZ"
+# A clean box: clear the radius-2 cube at and above the scanner's layer except
+# its own cell, so the only inventories a refresh can find are the two chests
+# this phase places (A on z is first in the x-major box walk, B on x second;
+# two adjacent chests would be one double chest, so a gap cell separates them
+# from each other and from the scanner).
+for layer in "$SY" "$((SY + 1))" "$((SY + 2))"; do
+    ctl command "fill $((SX - 2)) $layer $((SZ - 2)) $((SX - 1)) $layer $((SZ + 2)) minecraft:air" >/dev/null
+    ctl command "fill $((SX + 1)) $layer $((SZ - 2)) $((SX + 2)) $layer $((SZ + 2)) minecraft:air" >/dev/null
+    ctl command "fill $SX $layer $((SZ - 2)) $SX $layer $((SZ - 1)) minecraft:air" >/dev/null
+    ctl command "fill $SX $layer $((SZ + 1)) $SX $layer $((SZ + 2)) minecraft:air" >/dev/null
+done
+ORDER_A_X=$SX
+ORDER_A_Z=$((SZ + 2))
+ORDER_B_X=$((SX + 2))
+ORDER_B_Z=$SZ
+ctl setblock "$ORDER_A_X" "$SY" "$ORDER_A_Z" minecraft:chest >/dev/null
+ctl setblock "$ORDER_B_X" "$SY" "$ORDER_B_Z" minecraft:chest >/dev/null
+ctl wait 6
+line=$(radius_cmd "$SX" "$SY" "$SZ" 2)
+echo "radius: $line"
+# Reset any saved list earlier phases materialised, so the star refresh below
+# materialises the box order [A, B].
+ctl command "data remove block $SX $SY $SZ inventories" >/dev/null
+ctl wait 6
+saved=$(data_reply "$SX" "$SY" "$SZ" inventories)
+echo "saved inventories (reset): $saved"
+case "$saved" in
+    *"Found no elements"*) ;;
+    *) fail "the saved inventories list did not reset: $saved" ;;
+esac
+seed_slots "$SX" "$SY" "$SZ" ''
+line=$(routable_cmd "$SX" "$SY" "$SZ" "$ORDER_A_X" "$SY" "$ORDER_A_Z" on)
+echo "star A: $line"
+echo "$line" | grep -q "^$SCANNER: routable $ORDER_A_X $SY $ORDER_A_Z on$" || fail "the star command answered: $line"
+line=$(routable_cmd "$SX" "$SY" "$SZ" "$ORDER_B_X" "$SY" "$ORDER_B_Z" on)
+echo "star B: $line"
+echo "$line" | grep -q "^$SCANNER: routable $ORDER_B_X $SY $ORDER_B_Z on$" || fail "the star command answered: $line"
+line=$(export_cmd "$SX" "$SY" "$SZ" first)
+echo "export first: $line"
+echo "$line" | grep -q "^$SCANNER: export first$" || fail "the export command answered: $line"
+saved=$(data_reply "$SX" "$SY" "$SZ" inventories)
+echo "saved inventories (box order): $saved"
+case "$saved" in
+    *"[I; $ORDER_A_X, $SY, $ORDER_A_Z]"*"[I; $ORDER_B_X, $SY, $ORDER_B_Z]"*) ;;
+    *) fail "the refreshed saved list is not box order [A, B]: $saved" ;;
+esac
+# One tick leg: 64 stone from the in-slot at a fresh 5,000 FE, then read both
+# chests and the buffer back. A full stack leaves in one tick, so the buffer
+# assertion is tick-independent (exactly one rfPerInsert).
+order_route() {
+    set_energy "$SX" "$SY" "$SZ" 5000
+    seed_slots "$SX" "$SY" "$SZ" '{Slot: 0b, id: "minecraft:stone", count: 64}'
+    ctl wait 10
+    in_slot=$(slot_count "$SX" "$SY" "$SZ" 0)
+    a_total=$(inv_total "$ORDER_A_X" "$SY" "$ORDER_A_Z")
+    b_total=$(inv_total "$ORDER_B_X" "$SY" "$ORDER_B_Z")
+    a_first=$(slot_id "$ORDER_A_X" "$SY" "$ORDER_A_Z" 0)
+    b_first=$(slot_id "$ORDER_B_X" "$SY" "$ORDER_B_Z" 0)
+    energy=$(energy_of "$SX" "$SY" "$SZ")
+}
+
+say "export first follows the saved order: the box-first chest A takes the stack"
+order_route
+echo "baseline: in-slot '${in_slot}', A ${a_total} (Items[0] ${a_first}), B ${b_total}, energy ${energy}"
+[ "$in_slot" = "" ] || fail "the baseline tick left $in_slot stone in the in-slot"
+[ "$a_first" = "minecraft:stone" ] || fail "A's Items[0] is '$a_first', expected the routed stone"
+[ "$a_total" = 64 ] || fail "the box-first chest A holds $a_total, expected 64"
+[ "$b_total" = 0 ] || fail "chest B took $b_total stone before any move"
+[ "$energy" = "$((5000 - 20))" ] || fail "the baseline tick left $energy, expected one rfPerInsert off 5000"
+
+if [ "$SCANNERORDER_SELFTEST" = 1 ] || [ "$SELFTEST" = "scannerorder" ]; then
+    say "SCANNERORDER_SELFTEST: assert the export-first stack did NOT land in A (must fail)"
+    fail "the export-first stack landed in A (Items[0] ${a_first} x${a_total}, B ${b_total}) for one rfPerInsert (energy ${energy}), so this inverted assertion fails as it must"
+fi
+
+say "move B to the top: the same stack lands in B only, and a repeated top clamps"
+line=$(order_cmd "$SX" "$SY" "$SZ" "$ORDER_B_X" "$SY" "$ORDER_B_Z" top)
+echo "order B top: $line"
+echo "$line" | grep -q "^$SCANNER: order $ORDER_B_X $SY $ORDER_B_Z top$" || fail "the order command answered: $line"
+saved=$(data_reply "$SX" "$SY" "$SZ" inventories)
+echo "saved inventories (B top): $saved"
+case "$saved" in
+    *"[I; $ORDER_B_X, $SY, $ORDER_B_Z]"*"[I; $ORDER_A_X, $SY, $ORDER_A_Z]"*) ;;
+    *) fail "moving B to the top did not put B first in the saved list: $saved" ;;
+esac
+line=$(order_cmd "$SX" "$SY" "$SZ" "$ORDER_B_X" "$SY" "$ORDER_B_Z" top)
+echo "order B top again (clamp): $line"
+saved=$(data_reply "$SX" "$SY" "$SZ" inventories)
+echo "saved inventories (clamped): $saved"
+case "$saved" in
+    *"[I; $ORDER_B_X, $SY, $ORDER_B_Z]"*"[I; $ORDER_A_X, $SY, $ORDER_A_Z]"*) ;;
+    *) fail "a repeated top was not a no-op at the top of the list: $saved" ;;
+esac
+order_route
+echo "B top: in-slot '${in_slot}', A ${a_total}, B ${b_total} (Items[0] ${b_first}), energy ${energy}"
+[ "$in_slot" = "" ] || fail "the B-top tick left $in_slot stone in the in-slot"
+[ "$b_first" = "minecraft:stone" ] || fail "B's Items[0] is '$b_first', expected the routed stone"
+[ "$b_total" = 64 ] || fail "chest B holds $b_total, expected 64"
+[ "$a_total" = 64 ] || fail "chest A changed to $a_total when B was on top"
+[ "$energy" = "$((5000 - 20))" ] || fail "the B-top tick left $energy, expected one rfPerInsert off 5000"
+
+say "down moves B back below A: the next stack goes to A again"
+line=$(order_cmd "$SX" "$SY" "$SZ" "$ORDER_B_X" "$SY" "$ORDER_B_Z" down)
+echo "order B down: $line"
+echo "$line" | grep -q "^$SCANNER: order $ORDER_B_X $SY $ORDER_B_Z down$" || fail "the order command answered: $line"
+saved=$(data_reply "$SX" "$SY" "$SZ" inventories)
+echo "saved inventories (B down): $saved"
+case "$saved" in
+    *"[I; $ORDER_A_X, $SY, $ORDER_A_Z]"*"[I; $ORDER_B_X, $SY, $ORDER_B_Z]"*) ;;
+    *) fail "moving B down did not put A first in the saved list: $saved" ;;
+esac
+order_route
+echo "B down: in-slot '${in_slot}', A ${a_total}, B ${b_total}, energy ${energy}"
+[ "$in_slot" = "" ] || fail "the B-down tick left $in_slot stone in the in-slot"
+[ "$a_total" = 128 ] || fail "chest A holds $a_total, expected 64 + 64"
+[ "$b_total" = 64 ] || fail "chest B changed to $b_total when A was first again"
+[ "$energy" = "$((5000 - 20))" ] || fail "the B-down tick left $energy, expected one rfPerInsert off 5000"
+
+say "bottom puts A last, then remove takes B out of the list: the next stack goes to A"
+line=$(order_cmd "$SX" "$SY" "$SZ" "$ORDER_A_X" "$SY" "$ORDER_A_Z" bottom)
+echo "order A bottom: $line"
+echo "$line" | grep -q "^$SCANNER: order $ORDER_A_X $SY $ORDER_A_Z bottom$" || fail "the order command answered: $line"
+saved=$(data_reply "$SX" "$SY" "$SZ" inventories)
+echo "saved inventories (A bottom): $saved"
+case "$saved" in
+    *"[I; $ORDER_B_X, $SY, $ORDER_B_Z]"*"[I; $ORDER_A_X, $SY, $ORDER_A_Z]"*) ;;
+    *) fail "moving A to the bottom did not put B first in the saved list: $saved" ;;
+esac
+line=$(order_cmd "$SX" "$SY" "$SZ" "$ORDER_B_X" "$SY" "$ORDER_B_Z" remove)
+echo "order B remove: $line"
+echo "$line" | grep -q "^$SCANNER: order $ORDER_B_X $SY $ORDER_B_Z remove$" || fail "the order command answered: $line"
+saved=$(data_reply "$SX" "$SY" "$SZ" inventories)
+echo "saved inventories (B removed): $saved"
+case "$saved" in
+    *"[I; $ORDER_A_X, $SY, $ORDER_A_Z]"*) ;;
+    *) fail "the saved list lost A when B was removed: $saved" ;;
+esac
+case "$saved" in
+    *"[I; $ORDER_B_X, $SY, $ORDER_B_Z]"*) fail "B is still in the saved list after remove: $saved" ;;
+    *) ;;
+esac
+order_route
+echo "B removed: in-slot '${in_slot}', A ${a_total}, B ${b_total}, energy ${energy}"
+[ "$in_slot" = "" ] || fail "the B-removed tick left $in_slot stone in the in-slot"
+[ "$a_total" = 192 ] || fail "chest A holds $a_total, expected 128 + 64"
+[ "$b_total" = 64 ] || fail "the removed (still starred) chest B took stone: $b_total, expected its 64"
+[ "$energy" = "$((5000 - 20))" ] || fail "the B-removed tick left $energy, expected one rfPerInsert off 5000"
+
+say "the saved order survives a relaunch; a scan refresh re-finds B at the end, and up moves it to the top"
+ctl quit >/dev/null 2>&1 || true
+sleep 5
+rm -f "$SOCK"
+launch "$GAME"
+ctl wait 20 >/dev/null
+saved=$(data_reply "$SX" "$SY" "$SZ" inventories)
+echo "saved inventories after the relaunch: $saved"
+case "$saved" in
+    *"[I; $ORDER_A_X, $SY, $ORDER_A_Z]"*) ;;
+    *) fail "the relaunch lost A from the saved list: $saved" ;;
+esac
+case "$saved" in
+    *"[I; $ORDER_B_X, $SY, $ORDER_B_Z]"*) fail "the relaunch resurrected the removed B: $saved" ;;
+    *) ;;
+esac
+line=$(scan "$SX" "$SY" "$SZ")
+echo "scan after the relaunch: $line"
+case "$line" in
+    *"minecraft:stone 256"*) ;;
+    *) fail "the post-relaunch scan did not list both chests' stone: $line" ;;
+esac
+saved=$(data_reply "$SX" "$SY" "$SZ" inventories)
+echo "saved inventories (refresh re-appended B): $saved"
+case "$saved" in
+    *"[I; $ORDER_A_X, $SY, $ORDER_A_Z]"*"[I; $ORDER_B_X, $SY, $ORDER_B_Z]"*) ;;
+    *) fail "the refresh did not re-append B after A: $saved" ;;
+esac
+line=$(order_cmd "$SX" "$SY" "$SZ" "$ORDER_B_X" "$SY" "$ORDER_B_Z" up)
+echo "order B up: $line"
+echo "$line" | grep -q "^$SCANNER: order $ORDER_B_X $SY $ORDER_B_Z up$" || fail "the order command answered: $line"
+saved=$(data_reply "$SX" "$SY" "$SZ" inventories)
+echo "saved inventories (B up): $saved"
+case "$saved" in
+    *"[I; $ORDER_B_X, $SY, $ORDER_B_Z]"*"[I; $ORDER_A_X, $SY, $ORDER_A_Z]"*) ;;
+    *) fail "moving B up did not put B first in the saved list: $saved" ;;
+esac
+order_route
+echo "B up after the relaunch: in-slot '${in_slot}', A ${a_total}, B ${b_total} (Items[0] ${b_first}), energy ${energy}"
+[ "$in_slot" = "" ] || fail "the B-up tick left $in_slot stone in the in-slot"
+[ "$b_total" = 128 ] || fail "chest B holds $b_total, expected 64 + 64"
+[ "$a_total" = 192 ] || fail "chest A changed to $a_total when B was moved up after the relaunch"
+[ "$energy" = "$((5000 - 20))" ] || fail "the B-up tick left $energy, expected one rfPerInsert off 5000"
+ctl setblock "$ORDER_A_X" "$SY" "$ORDER_A_Z" minecraft:air >/dev/null
+ctl setblock "$ORDER_B_X" "$SY" "$ORDER_B_Z" minecraft:air >/dev/null
+seed_slots "$SX" "$SY" "$SZ" ''
+ctl wait 4
+
+echo "PASS: the storage scanner places and reads back with its facing; a fresh one has no power (no power (0/50000 FE)) and reads nothing; at its default radius 1 it finds nothing two blocks away; /rftoolsstorage radius 2 widens the box and the scan answers minecraft:stone 64 for a chest two blocks away while the chest three away (minecraft:dirt 32) is outside it; radius 3 lists both, one entry a kind; every scan costs rfPerRequest (5,000 -> 4,900 -> 4,800 -> 4,700, printed in the reply); THE SCAN FILTER (the GUI's search box) keeps '@minecraft' listing both kinds, narrows 'dirt' to minecraft:dirt 32 and 'stone' to minecraft:stone 64, answers 'empty' for '@nomatch' with the price still paid (4,600), and leaves the unfiltered scan listing both (4,500) as the differential; THE SORT CHOICE orders the list (Amount- = dirt 64, stone 32, Amount+ = stone 32, dirt 64, Name = dirt 64, stone 32, Mod puts rftoolsstorage:storage_module0 after both minecraft kinds), and the saved AMOUNT_DESCENDING mode orders the list after a relaunch too (stone 64, dirt 32); an emptied buffer refuses with no power and reads nothing, and charging it again makes the scan answer again; scan and radius refuse a chest and the modular storage (not a storage scanner); the radius and the buffer survive a relaunch; THE INJECT TICK pushes 64 stone from the in-slot into the empty chest two blocks away so its Items[0] reads minecraft:stone x64 while the buffer drops by exactly one rfPerInsert (5000 -> 4980), and with the buffer at 0 the next stack stays in the slot and the chest keeps its 64, recharging proving the stall was the power (chest 128); the auto slot routes too (chest 160); items the game puts in the container are routed for one rfPerInsert; a stack nothing accepts is still charged one attempt (20 FE pays one, 19 pays none) and stays in the slot; the walk passes a full barrel for the chest behind it; the tick never writes the out slot; THE REQUEST PATH pulls 32 stone from a chest of 128 into the player's inventory (the reference's straight-to-inventory default), leaving the chest at 96 and the buffer at 4,990 for an explicit count, refuses a kind nothing holds and charges nothing, refuses below the price with the price line (costs 10, have 9), sends a ctl command's 16-stone request straight to the player too, and refuses a request whose out slot holds another kind without pulling or charging; THE INSERT PATH pushes the player's 64 stone into the chest two blocks away so its Items[0] reads minecraft:stone x64 and empties the player's stack for exactly one rfPerInsert (5000 -> 4980), inserts an explicit 10 of 64 for one more rfPerInsert, takes only the 32 a nearly-full barrel has room for and charges NOTHING for the partial insert, moves nothing and charges nothing against a full barrel (the player keeps 64), refuses a box with no routable inventory (there are no routable inventories, no charge) and refuses a chest (not a storage scanner); THE GIVE PATH hands the whole stack (64) straight to the player from a chest of 64, empties the chest and charges the FULL rfPerRequest (5000 -> 4900) with the out slot still holding the request counterfactual's dirt (it has no out slot), hands exactly one item with [single] (chest 3 -> 2, buffer 4900 -> 4800), refuses a kind nothing holds and charges nothing, and refuses below the full price with the price line (costs 100, have 99) without touching the chest, and a give on a chest is refused as not a storage scanner; the loot table drops the scanner on a survival break; the modular storage still answers 0/0 empty no module; a barrel answers not a storage scanner to the same commands; and THE ROUTABLE STAR LIST starts empty (a fresh scanner's tick routes its 64 stone nowhere and still pays one rfPerInsert), routes only the starred chest (B takes 64 while the un-starred A stays empty), still lists the un-starred A's 32 dirt in the scan (the star filters routing, not the list), restores the walk when A is re-starred (A 96), and survives a relaunch (the saved list names A, which then takes another stack, 160); THE EXPORT CHOICE (the GUI's 'Export to current container') sends the in-slot's 64 stone only to the selected inventory (B 64, A 0) for one rfPerInsert, follows the list's row (selecting A makes A 64 while B keeps its 64), saves the choice and the selection with the block so both survive a relaunch, does not fall through to the walk from a selected full barrel (the in-slot keeps its 64 and A and B stay at 64), and 'export first' restores the starred walk, which routes the same stack to B (128); THE ROW CONTENTS VIEW (the GUI list's per-row contents) answers 'contents B' with B's 128 stone and 'contents A' with A's 64 at buffer 0 and leaves the buffer at 0 (a listing is not a request), lists only the starred inventories in 'contents all' (un-starring B leaves A's 64 while B's own row still lists its 128, with nothing starred the all row is 'empty', and starring B alone lists 128), and refuses a cell outside the box, the scanner's own cell and an empty cell with 'is not an inventory in the scan box', also free; THE CRAFTING GRID (the jar's ghost pattern and its four craft buttons, carried as the grid and craft commands) reads a fresh block's pattern as empty and refuses a craft, matches the game's own recipe table (a cobblestone cell is no recipe and takes nothing, one plank is the shapeless oak button, two planks in the stick shape are minecraft:stick x4 and the saved grid key holds the two cells), crafts 4 sticks out of the storage for one set and takes exactly one plank a cell (8 -> 6, player 0 -> 4), takes one set for 4 (4 planks) and two for 8 (0 planks, 16 sticks), answers 'missing cell 1: 16 minecraft:oak_planks, cell 4: 16 minecraft:oak_planks' on an empty storage without taking anything and then crafts a whole stack (64 sticks) from 32 planks, takes the player's 2 planks before the storage's 8 (upstream's first-source order) and leaves the storage at 8, refuses an unlocked storage (missing 1 a cell, the storage keeps its 8) and refuses a cell write while unlocked ('lock the storage to change the pattern'), keeps the pattern and crafts again after a relaunch (4 more sticks), and clears with grid clear (the pattern is empty again); THE ACCESS RULE (slice 16: a scanner belongs to whoever placed it, and every cell a walk touches must be one the caller may act at and must carry no vanilla lock) hides a starred but locked chest from the scan, from the all row and from its own row (refused as is not an inventory in the scan box), refuses to star or select it, pulls nothing from it for a request or a give (nothing to pull, nothing to give, chest and buffer unchanged), routes the insert past it into the open chest (64 -> 128, one rfPerInsert) while it keeps its 32 dirt, refuses every cell to an adventure caller (scan empty, the row refused) and lists them again for a creative one, and lists the chest's 32 dirt only after the lock is removed (the differential), with a failed delivery leaving items and FE whole; and THE SIX SAVED RECIPES (slice 17: the GUI list's storeRecipe/selectRecipe slots, the block's recipes key and recipes/save/load) list six empty slots on a fresh storage and refuse a load of an empty one, obey the ghost cells' locked-only rule, store the stick pattern (nine cells, derived output, NBT Items/Result/Keep/Int) into slot 1, name it in the readout, restore the exact cells on load, craft 4 sticks out of the two planks the loaded recipe consumes (sticks 88 -> 92, planks 2 -> 0), keep the list and the cells across a relaunch, overwrite slot 1 with a cobblestone pattern, and refuse an empty pattern, slots 0 and 7 and a barrel; and THE OWNERLESS FIX (slice 19) un-stars a chest that was locked after it was starred (routable off answers while locked and the saved list drops the cell, while routable on stays refused), and a request whose out slot already holds 5 of the same kind hands the player exactly the 10 pulled (chest 128 -> 118, out slot keeps its 5, one tenth-price); and THE TABLET LINK (slice 20) writes a scanner link into the held tablet and, from far where an unlinked tablet refuses, scans the linked cell for one rfPerRequest (title and rows name minecraft:stone 64, buffer 5000 -> 4900), while a stale link — the linked scanner broken to stone — refuses with minecraft:stone: not a storage scanner and opens no screen; and THE TABLET CYCLE (slice 21, the jar IItemCycler hotbar cycle) links two scanners in order (stone 64 at 5,000 FE, dirt 32 at 6,000 FE on the platform east side), refuses a cycle with no link and with stone held, then from far cycles the active scanner (wrap to the first, (1/2)) and each far right click scans exactly the cycled-to scanner for one rfPerRequest with the other buffer untouched (first: title minecraft:stone 64 (4900/50000 FE), rows minecraft:stone x64; second: minecraft:dirt 32 (5900/50000 FE), rows minecraft:dirt x32, first still 4900; wrap to first again (1/2) at 4800; cycle prev wraps back to the second (2/2) at 5800, first still 4800; and THE ORDERING CONTROLS (slice 23, the GUI's up/top/down/bottom/remove over the saved inventories list) refresh to box order [A, B] on a star, send export first's stack to A (Items[0] minecraft:stone, buffer -20 exactly, B empty), clamp a repeated top, then after moving B to the top send the same stack to B only (Items[0] parsed, buffer -20 exactly, A untouched at 64), move B down (A takes the next stack, 128), bottom A, remove B (the next stack goes to A, 192, while the removed-but-starred B keeps its 64), survive a relaunch in the saved list, re-append B at the end on the scan refresh, and move it up to take the next stack (B 128, A 192)"

@@ -2,10 +2,12 @@
 
 Slice 1 (the `modular_storage` block with a tier-1 storage module).
 
-**Version 0.2.21 is the current SDK package (2026-12-12):** one flat `.hmod`, SDK
+**Version 0.2.22 is the current SDK package (2026-12-12):** one flat `.hmod`, SDK
 nightly `11cd4438f756aa5ed1fb90802dfde0cf7a9e38be`, mixins
-`e59da9094f0c2fdda6c627fe9eff22dec6a906f0`. **§0u is this slice's evidence (the
-tablet hotbar cycle)**; **§0t is slice 20's evidence (the
+`e59da9094f0c2fdda6c627fe9eff22dec6a906f0`. **§0w is slice 23's evidence (the
+scanner list's ordering controls)**; **§0v is slice 22's evidence (the
+scanner GUI list controls re-derived; no version change)**; **§0u is slice 21's
+evidence (the tablet hotbar cycle)**; **§0t is slice 20's evidence (the
 tablet's linked-block readback)**; **§0s is slice 19's evidence (the ownerless
 and target authorization fix, PR #1670)**; **§0r is the handheld
 tablet)**; **§0q is slice 17's evidence (the six saved
@@ -28,6 +30,86 @@ history. The 0.2.x `tools/e2e.sh` runs on a launcher-built game
 Every command below ran through `ports/tools/build-slot.sh` (a lease per step);
 in 0.1.0 compile steps forwarded to the second machine and game legs ran locally
 because the script uses `--offscreen`.
+
+## 0w. The scanner list's ordering controls — version 0.2.22 (2026-12-12, pin 11cd443)
+
+Slice 23 closes slice 22's next-slice gap (per-control verdicts, deviations
+26–28 and traps in `notes.md`, "Slice 23"): the GUI's
+up/top/down/bottom/remove buttons over the scanner's saved `inventories`
+list, derived first from `StorageScannerTileEntity.java:619-690` +
+`findInventories` `:704-766` + `PacketGetInventoryInfo` at `fc1b18a7` (jar
+strings cross-checked; evidence
+`ports/_shared/evidence/rftoolsstorage/scannerorder-11cd443/verify-first.log`,
+clone deleted). All five controls and the refresh lifecycle are carried —
+no `blocked(<symbol>)` verdicts: `/rftoolsstorage order <pos> <target>
+<up|top|down|bottom|remove>`, refreshes on the list-surface commands, every
+walk following the saved order.
+
+| Step | Command | Result | Log |
+|---|---|---|---|
+| derivation | upstream files at `fc1b18a7` + jar strings + tree grep | per-control carried verdicts, cited; clone deleted | `verify-first.log` |
+| red proof (rules) | `cargo test` with the four ordering rules stubbed to the pre-slice behaviour | **FAILED. 87 passed; 4 failed**, `TEST_EXIT:101` | `slice23-red.log` |
+| tests | `cargo test` (slot, remote forwarded) | **92 passed**, 0 failed, `TEST_EXIT:0` | `slice23-test.log` |
+| lints | `cargo clippy --all-targets -- -D warnings` (slot, remote forwarded) | `CLIPPY_EXIT:0`, 0 warnings | `slice23-clippy.log` |
+| format | `rustfmt --edition 2024 --check src/{lib,support,runtime}.rs` | `FMT_EXIT:0` | `slice23-fmt.log` |
+| SDK gate | `cargo horizon-mod check` (`BUILD_LOCAL=1`, local) | **TREE_CHECK_EXIT:0** — *"…uses 602 items of the API … Made for 11cd443."* | `slice23-tree-check.log` |
+| package | `rm -f Cargo.lock && cargo horizon-mod build`, twice in one slot run (`BUILD_LOCAL=1`, local) | **141,182 B**, SHA-256 `cacc96770528823e3127ed8e8f1f409a47454db7642ec4586e282f594ae0bed9`, **`cmp`-identical** | `slice23-build.log` |
+| package check | `cargo horizon-mod check rftoolsstorage.hmod` | `rftoolsstorage 0.2.22 (native-mod, format native-1/11cd443…/e59da90…, for 26.3)`, **141,182 bytes**, `FILE_CHECK_EXIT:0` | `slice23-build.log` |
+| entries | `unzip -l rftoolsstorage.hmod` | **71 files**, no `Cargo.lock` | `slice23-build.log` |
+| fits, the pin | `cargo horizon-mod fits … --build 11cd4438…38be` | `11cd443  made for`, `FITS_PIN_EXIT:0` | `slice23-build.log` |
+| fits, another build | `cargo horizon-mod fits … --build 0b14f8ac…ca4` | **FITS_OTHER_EXIT:1** — items removed; correctly refused | `slice23-build.log` |
+| launcher build | `BUILD_LOCAL=1 ports/tools/launcher-game.sh build rftoolsstorage` | exit 0 | `slice23-launcher-build.log` |
+| in game | `build-slot.sh e2e … -- bash tools/e2e.sh` (`CONTROL_GAME=`, `BUILD_LOCAL=1`) | **PASS** + `EXIT:0` — ordering legs parsed (baseline A → top B → down A → bottom/remove A with B excluded → relaunch/refresh/up B), all earlier phases green same run | `rftoolsstorage-e2e/e2e-scannerorder.log` |
+| control | the same leg on the Nightly without the package | **FAIL** + `EXIT:1` (`{"error":"unknown item rftoolsstorage:storage_scanner"}`) | `rftoolsstorage-e2e/e2e-scannerorder-control.log` |
+| selftest | `SELFTEST=scannerorder` (asserts the export-first stack did NOT land in A) | **FAIL** + `EXIT:1` — inverted assertion as required | `rftoolsstorage-e2e/e2e-scannerorder-selftest.log` |
+| e2e gate | `check-e2e-logs.py rftoolsstorage-e2e --strict`; `check-e2e-logs.py rftoolsstorage --strict` | `logs=78 ok=78` and `logs=11 ok=11`, both exit 0 | — |
+| slice gate | `check-slice.py rftoolsstorage --strict` | `ok rftoolsstorage: pin, ladder, both verdicts, notes`, exit 0 | — |
+| package gate | `verify-sdk-package.py rftoolsstorage` | `1/1 package(s) verified`, exit 0 (`package matches the tree`, `92 passed` via refreshed `sdk-test.log`, R9) | — |
+| recipe types | `check-recipe-types.py rftoolsstorage` | `rftoolsstorage: ok`, exit 0 | — |
+| skills gate | `check-skills.py --notes ports/rftoolsstorage --strict` | PASS, exit 0 | — |
+
+Scoped `BUILD_LOCAL=1` steps: `cargo horizon-mod check/build/fits`, the
+launcher build, and the e2e legs. Unit tests, clippy and fmt ran forwarded
+to the remote slot with `BUILD_LOCAL` unset.
+
+## 0v. The scanner GUI list controls, re-derived — no version change (2026-12-12, pin 11cd443)
+
+Slice 22 closes slice 21's next-slice gap by re-deriving the three named
+families from `GuiStorageScanner` at `fc1b18a7` (full citations and verdicts in
+`notes.md`, "Slice 22"; evidence `scannergui-11cd443/verify-first.log`): compact
+and cycle do not exist on the scanner GUI (compact is the modular storage's
+merge op; its cycle body is a commented-out stub), and visible-size is the
+`wideview` client layout toggle with no server-observable behaviour. All three
+are `blocked(no list widget)`; no code changed, so 0.2.22 was not cut and the
+package rebuilds byte-identical to 0.2.21. The genuine remaining scanner-list
+family is the up/top/down/bottom/remove ordering over a saved `inventories`
+list (next slice, notes.md).
+
+| Step | Command | Result | Log |
+|---|---|---|---|
+| derivation | upstream files at `fc1b18a7` + jar strings + tree grep | per-control `blocked(no list widget)` verdicts, cited | `verify-first.log` |
+| tests | `cargo test` (slot, remote forwarded) | **87 passed**, 0 failed, `TEST_EXIT:0` | `slice22-test.log` |
+| lints | `cargo clippy --all-targets -- -D warnings` (slot, remote forwarded) | `CLIPPY_EXIT:0`, 0 warnings | `slice22-clippy.log` |
+| format | `rustfmt --edition 2024 --check src/{lib,support,runtime}.rs` | `FMT_EXIT:0` | `slice22-fmt.log` |
+| SDK gate | `cargo horizon-mod check` (`BUILD_LOCAL=1`, local) | **TREE_CHECK_EXIT:0** — *"…uses 599 items of the API … Made for 11cd443."* | `slice22-tree-check.log` |
+| package | `rm -f Cargo.lock && cargo horizon-mod build`, twice in one slot run (`BUILD_LOCAL=1`, local) | **135,098 B**, SHA-256 `9c1201d078efe593fe4fc0b79a5a7518a3e7d664ed184f6418182e7be9d38492`, **`cmp`-identical**, byte-identical to 0.2.21 | `slice22-build.log` |
+| package check | `cargo horizon-mod check rftoolsstorage.hmod` | `rftoolsstorage 0.2.21 (native-mod, format native-1/11cd443…/e59da90…, for 26.3)`, `FILE_CHECK_EXIT:0` | `slice22-build.log` |
+| entries | `unzip -l rftoolsstorage.hmod` | **71 files**, no `Cargo.lock` | `slice22-build.log` |
+| fits, the pin | `cargo horizon-mod fits … --build 11cd4438…38be` | `11cd443  made for`, `FITS_PIN_EXIT:0` | `slice22-build.log` |
+| fits, another build | `cargo horizon-mod fits … --build 0b14f8ac…ca4` | **FITS_OTHER_EXIT:1** — 7 items removed; correctly refused | `slice22-build.log` |
+| launcher build | `BUILD_LOCAL=1 ports/tools/launcher-game.sh build rftoolsstorage` | tag `native-11cd443-f9f1b58d75ce`, exit 0 | `slice22-launcher-build.log` |
+| in game | `build-slot.sh e2e … -- bash tools/e2e.sh` (`CONTROL_GAME=`, `BUILD_LOCAL=1`) | **PASS** + `EXIT:0` — all earlier phases incl. slices 19/20/21 green same run | `rftoolsstorage-e2e/e2e-scannergui.log` |
+| control | the same leg on the Nightly without the package | **FAIL** + `EXIT:1` (`{"error":"unknown item rftoolsstorage:storage_scanner"}`) | `rftoolsstorage-e2e/e2e-scannergui-control.log` |
+| selftest | `SELFTEST=tabletcycle` | **FAIL** + `EXIT:1` — inverted assertion as required | `rftoolsstorage-e2e/e2e-scannergui-selftest.log` |
+| e2e gate | `check-e2e-logs.py rftoolsstorage-e2e --strict`; `check-e2e-logs.py rftoolsstorage --strict` | `logs=75 ok=75` and `logs=11 ok=11`, both exit 0 | — |
+| slice gate | `check-slice.py rftoolsstorage --strict` | `ok rftoolsstorage: pin, ladder, both verdicts, notes`, exit 0 | — |
+| package gate | `verify-sdk-package.py rftoolsstorage` | `1/1 package(s) verified`, exit 0 | — |
+| recipe types | `check-recipe-types.py rftoolsstorage` | `rftoolsstorage: ok`, exit 0 | — |
+| skills gate | `check-skills.py --notes ports/rftoolsstorage --strict` | PASS, exit 0 | — |
+
+Scoped `BUILD_LOCAL=1` steps: `cargo horizon-mod check/build/fits`, the
+launcher build, and the e2e legs. Unit tests and clippy ran forwarded to the
+remote slot with `BUILD_LOCAL` unset.
 
 ## 0u. The tablet hotbar cycle — version 0.2.21 (2026-12-12, pin 11cd443)
 

@@ -1,6 +1,6 @@
 id = "rftoolsstorage"
 name = "RFTools Storage"
-version = "0.2.21"
+version = "0.2.22"
 description = """RFTools Storage for Horizon: the modular storage block and the storage scanner. A
 storage module in the storage's card slot sets its capacity (tier 1: 100 slots, one item kind a slot,
 64 a slot), and the block stores nothing until it is locked. A right click opens the storage's own
@@ -31,7 +31,13 @@ walk, while `first` (the default) is that walk; both are saved with the block. /
 contents <pos> <target|all> is the list's row contents view: a cell lists that one inventory's
 contents, starred or not, while `all` is the list's "All routable" line and lists only the starred
 inventories; a listing is not a request, so neither costs FE, and a cell the scan did not find is
-refused. /rftoolsstorage
+refused. /rftoolsstorage order <pos> <target> <up|top|down|bottom|remove> is the list's
+ordering buttons over the scanner's saved inventory list (upstream's `inventories`): the scan,
+a star, a selection or a move refreshes the list (still-valid rows keep their saved order, new
+finds append), a move or a removal is saved with the block, and every walk — the tick's export,
+a request, a give, an insert — follows that order; `remove` takes the row out until the next
+scan refresh re-finds it at the end, and a move at either end changes nothing, as upstream's
+buttons clamp. /rftoolsstorage
 craft <pos> <1|4|8|stack> is the storage's own **crafting grid**: a saved nine-cell pattern
 (the jar's ghost cells, which this build cannot show as slots) matched by the game's recipe
 table, crafted out of the player's inventory and then the locked storage's contents, a set a

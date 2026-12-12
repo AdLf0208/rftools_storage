@@ -999,6 +999,110 @@ pub fn contents_refused_line(at: [i32; 3]) -> String {
     format!("{x} {y} {z} is not an inventory in the scan box")
 }
 
+// --- the scanner list's ordering controls (slice 23) ------------------------
+
+/// One of the GUI list's five ordering buttons (`GuiStorageScanner`'s
+/// U/T/D/B/R, `StorageScannerTileEntity.moveUp/moveTop/moveDown/moveBottom/
+/// removeInventory`): the move a command asks of the saved `inventories` list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OrderMove {
+    /// `moveUp`: swap with the row above.
+    Up,
+    /// `moveTop`: take out of the list and put it first.
+    Top,
+    /// `moveDown`: swap with the row below.
+    Down,
+    /// `moveBottom`: take out of the list and put it last.
+    Bottom,
+    /// `removeInventory`: take the row out of the saved list (the inventory
+    /// itself, and its star, are untouched).
+    Remove,
+}
+
+impl OrderMove {
+    /// The command's word for the move.
+    #[must_use]
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Up => "up",
+            Self::Top => "top",
+            Self::Down => "down",
+            Self::Bottom => "bottom",
+            Self::Remove => "remove",
+        }
+    }
+
+    /// The command's word back to the move; anything else is refused.
+    #[must_use]
+    pub fn from_word(text: &str) -> Option<Self> {
+        [Self::Up, Self::Top, Self::Down, Self::Bottom, Self::Remove]
+            .into_iter()
+            .find(|mv| mv.word() == text)
+    }
+}
+
+/// Applies one ordering move to the saved list at `index`, upstream's guards
+/// and all: `moveUp`/`moveTop` refuse `index <= 0`, `moveDown`/`moveBottom`
+/// refuse `index < 0` and the last row, `removeInventory` refuses a negative
+/// or out-of-range index — every refusal is a silent no-op (no wrap at either
+/// end, which is also why the GUI disables those buttons at the ends). Answers
+/// whether the list changed, which is upstream's `setChanged()` moments.
+#[must_use]
+pub fn apply_order_move(list: &mut Vec<[i32; 3]>, index: i32, mv: OrderMove) -> bool {
+    let len = i32::try_from(list.len()).unwrap_or(i32::MAX);
+    let refused = match mv {
+        OrderMove::Up | OrderMove::Top => index <= 0 || index >= len,
+        OrderMove::Down | OrderMove::Bottom => index < 0 || index >= len - 1,
+        OrderMove::Remove => index < 0 || index >= len,
+    };
+    if refused {
+        return false;
+    }
+    let Ok(index) = usize::try_from(index) else {
+        return false;
+    };
+    match mv {
+        OrderMove::Up => list.swap(index - 1, index),
+        OrderMove::Top => {
+            let at = list.remove(index);
+            list.insert(0, at);
+        }
+        OrderMove::Down => list.swap(index, index + 1),
+        OrderMove::Bottom => {
+            let at = list.remove(index);
+            list.push(at);
+        }
+        OrderMove::Remove => {
+            list.remove(index);
+        }
+    }
+    true
+}
+
+/// The order a refresh leaves: upstream's `findInventories` rule — the saved
+/// cells that are still inventories keep their saved order, and the finds the
+/// saved list does not name append in the walk's (box) order. A saved cell
+/// that is gone drops out; a repeated cell is kept once, first occurrence
+/// winning, as `seenPositions`/`oldAdded` do upstream.
+#[must_use]
+pub fn merge_saved_order(saved: &[[i32; 3]], current: &[[i32; 3]]) -> Vec<[i32; 3]> {
+    let mut merged: Vec<[i32; 3]> = Vec::new();
+    for at in saved.iter().chain(current.iter()) {
+        if current.contains(at) && !merged.contains(at) {
+            merged.push(*at);
+        }
+    }
+    merged
+}
+
+/// The reply to `/rftoolsstorage order <pos> <target> <move>`: the cell and
+/// the move, in the readout's voice (`routable_line`'s shape).
+#[must_use]
+pub fn order_line(at: [i32; 3], mv: OrderMove) -> String {
+    let [x, y, z] = at;
+    format!("order {x} {y} {z} {}", mv.word())
+}
+
 // --- the scanner's request path (slice 7) ---------------------------------
 
 /// The price of a request (`StorageScannerTileEntity.requestStack`): an explicit
@@ -3133,6 +3237,143 @@ mod tests {
         assert_eq!(
             contents_refused_line([19, 102, 10]),
             "19 102 10 is not an inventory in the scan box"
+        );
+    }
+
+    #[test]
+    fn the_ordering_moves_are_the_guis_five_buttons_and_clamp_at_the_ends() {
+        // GuiStorageScanner's U/T/D/B/R buttons, as moveUp/moveTop/moveDown/
+        // moveBottom/removeInventory's guards read them: no wrap at either
+        // end, an out-of-range index changes nothing.
+        assert_eq!(OrderMove::from_word("up"), Some(OrderMove::Up));
+        assert_eq!(OrderMove::from_word("top"), Some(OrderMove::Top));
+        assert_eq!(OrderMove::from_word("down"), Some(OrderMove::Down));
+        assert_eq!(OrderMove::from_word("bottom"), Some(OrderMove::Bottom));
+        assert_eq!(OrderMove::from_word("remove"), Some(OrderMove::Remove));
+        assert_eq!(
+            OrderMove::from_word("cycle"),
+            None,
+            "there is no cycle button"
+        );
+        assert_eq!(OrderMove::Up.word(), "up");
+        assert_eq!(OrderMove::Remove.word(), "remove");
+
+        let (a, b, c) = ([10, 102, 12], [12, 102, 10], [10, 102, 14]);
+        let mut list = vec![a, b, c];
+        assert!(
+            !apply_order_move(&mut list, 0, OrderMove::Up),
+            "up at the top clamps"
+        );
+        assert!(
+            !apply_order_move(&mut list, 0, OrderMove::Top),
+            "top at the top clamps"
+        );
+        assert_eq!(list, [a, b, c], "a clamped move changes nothing");
+        assert!(apply_order_move(&mut list, 1, OrderMove::Up));
+        assert_eq!(list, [b, a, c], "up swaps with the row above");
+        assert!(apply_order_move(&mut list, 2, OrderMove::Top));
+        assert_eq!(list, [c, b, a], "top takes the row out and puts it first");
+        assert!(apply_order_move(&mut list, 0, OrderMove::Down));
+        assert_eq!(list, [b, c, a], "down swaps with the row below");
+        assert!(
+            !apply_order_move(&mut list, 2, OrderMove::Down),
+            "down at the bottom clamps"
+        );
+        assert!(
+            !apply_order_move(&mut list, 2, OrderMove::Bottom),
+            "bottom at the bottom clamps"
+        );
+        assert!(apply_order_move(&mut list, 0, OrderMove::Bottom));
+        assert_eq!(list, [c, a, b], "bottom takes the row out and puts it last");
+        for mv in [
+            OrderMove::Up,
+            OrderMove::Top,
+            OrderMove::Down,
+            OrderMove::Bottom,
+            OrderMove::Remove,
+        ] {
+            assert!(
+                !apply_order_move(&mut list, -1, mv),
+                "a negative index ({mv:?}) changes nothing"
+            );
+            assert!(
+                !apply_order_move(&mut list, 3, mv),
+                "an index past the end ({mv:?}) changes nothing"
+            );
+        }
+        assert_eq!(list, [c, a, b]);
+        let mut empty: Vec<[i32; 3]> = Vec::new();
+        for mv in [
+            OrderMove::Up,
+            OrderMove::Top,
+            OrderMove::Down,
+            OrderMove::Bottom,
+            OrderMove::Remove,
+        ] {
+            assert!(
+                !apply_order_move(&mut empty, 0, mv),
+                "an empty list ({mv:?}) has no row to move"
+            );
+        }
+        assert!(empty.is_empty());
+    }
+
+    #[test]
+    fn removing_a_row_takes_only_that_cell_out_of_the_saved_order() {
+        // removeInventory: the cell leaves the saved list, the rows around it
+        // keep their order, and (the glue's half) its star is untouched —
+        // the walk skips it because the list no longer names it.
+        let (a, b, c) = ([10, 102, 12], [12, 102, 10], [10, 102, 14]);
+        let mut list = vec![a, b, c];
+        assert!(apply_order_move(&mut list, 1, OrderMove::Remove));
+        assert_eq!(list, [a, c], "only the removed row leaves");
+        assert!(apply_order_move(&mut list, 0, OrderMove::Remove));
+        assert_eq!(list, [c]);
+        assert!(apply_order_move(&mut list, 0, OrderMove::Remove));
+        assert!(list.is_empty(), "the last row removes too");
+    }
+
+    #[test]
+    fn a_refresh_keeps_the_saved_order_and_appends_new_finds_in_box_order() {
+        // findInventories: still-valid saved cells keep their order, gone
+        // cells drop out, and new finds append in the walk's order.
+        let (a, b, c, gone) = ([10, 102, 12], [12, 102, 10], [10, 102, 14], [9, 102, 9]);
+        assert_eq!(
+            merge_saved_order(&[b, a, gone], &[a, b, c]),
+            [b, a, c],
+            "the saved order wins where it still applies; the new find appends"
+        );
+        assert_eq!(
+            merge_saved_order(&[], &[a, b, c]),
+            [a, b, c],
+            "a fresh scanner's list is the box order"
+        );
+        assert_eq!(
+            merge_saved_order(&[a, b], &[]),
+            Vec::<[i32; 3]>::new(),
+            "nothing structural left, nothing saved"
+        );
+        assert_eq!(
+            merge_saved_order(&[a, a, b, b], &[b, a]),
+            [a, b],
+            "a repeated cell is kept once, at its first saved place"
+        );
+        assert_eq!(
+            merge_saved_order(&[c], &[a, a, b]),
+            [a, b],
+            "a saved cell that is no longer an inventory drops out, box dupes once"
+        );
+    }
+
+    #[test]
+    fn the_order_reply_names_the_cell_and_the_move() {
+        assert_eq!(
+            order_line([12, 102, 3], OrderMove::Top),
+            "order 12 102 3 top"
+        );
+        assert_eq!(
+            order_line([12, 102, 3], OrderMove::Remove),
+            "order 12 102 3 remove"
         );
     }
 

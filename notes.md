@@ -13,7 +13,7 @@ differences, are in [`FINDINGS.md`](FINDINGS.md).
 publishing (ARCHITECTURE.md §8); the port carries the upstream MIT notice in
 [`LICENSE`](LICENSE) and its provenance in [`LICENSE-NOTICE.md`](LICENSE-NOTICE.md).
 
-**Format: the SDK package (2026-11-18), version 0.2.20.** One flat `.hmod` —
+**Format: the SDK package (2026-11-18), version 0.2.22.** One flat `.hmod` —
 `horizon-mod.toml` + `Cargo.toml` + `src/` + `assets/` + `data/` — built by the
 launcher against SDK nightly **`11cd4438f756aa5ed1fb90802dfde0cf7a9e38be`** with
 horizon-mixins **`e59da9094f0c2fdda6c627fe9eff22dec6a906f0`** (see
@@ -36,7 +36,10 @@ horizon-mixins **`e59da9094f0c2fdda6c627fe9eff22dec6a906f0`** (see
 [`## Slice 17`](#slice-17--the-six-saved-recipes-version-0217),
 [`## Slice 18`](#slice-18--the-handheld-tablet-version-0218),
 [`## Slice 19`](#slice-19--the-ownerless-and-target-authorization-fix-version-0219),
-[`## Slice 20`](#slice-20--the-tablets-linked-block-readback-version-0220)).
+[`## Slice 20`](#slice-20--the-tablets-linked-block-readback-version-0220),
+[`## Slice 21`](#slice-21--the-tablet-hotbar-cycle-version-0221),
+[`## Slice 22`](#slice-22--the-scanner-gui-list-controls-re-derived-no-version-change),
+[`## Slice 23`](#slice-23--the-scanner-lists-ordering-controls-version-0222)).
 The retired `.hnmod` container pinned Horizon `1d63e0a5…` / mixins `5a64af93…`;
 `src/runtime.rs` was byte-identical to the retired
 `mixins/rftoolsstorage/runtime.rs` until the 2026-11-18 review fixes gave it the
@@ -99,7 +102,14 @@ Slice 20 adds the **tablet's linked-block readback**: `/rftoolsstorage
 tablet <pos>` writes the link into the held tablet's `custom_data`, a right
 click far from the scanner scans the linked cell for one `rfPerRequest`, and
 a stale link (the linked scanner gone) refuses with no scan and no fallback
-(see [`## Slice 20`](#slice-20--the-tablets-linked-block-readback-version-0220)).
+(see [`## Slice 20`](#slice-20--the-tablets-linked-block-readback-version-0220)),
+and slice 23 adds the scanner list's **ordering controls**:
+`/rftoolsstorage order <pos> <target> <up|top|down|bottom|remove>` over the
+scanner's saved `inventories` list — a refresh on the list-surface commands
+keeps still-valid rows in their saved order and appends new finds, every
+walk (the tick, request, give, insert, contents) follows that order, and the
+order survives a relaunch (see
+[`## Slice 23`](#slice-23--the-scanner-lists-ordering-controls-version-0222)).
 The gap list below is the rest of the mod.
 
 ## Class + tier and the approach
@@ -268,7 +278,12 @@ None. The two candidates were checked and left alone, on purpose:
 
 - `crafting_manager` (the jar's own lang calls it "WIP! … not functional yet") and
   the **storage scanner's remaining half**: the GUI list widget's **compact, cycle
-  and visible-size controls** (its **search** is slice 10, carried as `scan`'s
+  and visible-size controls** — re-derived in slice 22 as
+  `blocked(no list widget)` (none of the three is a `GuiStorageScanner` control:
+  compact is the modular storage's merge op, its cycle is a commented-out stub,
+  and visible-size is the client-only `wideview` layout toggle; the scanner list's
+  real remaining controls, the up/top/down/bottom/remove ordering over a saved
+  `inventories` list, are slice 23, carried as `/rftoolsstorage order`) (its **search** is slice 10, carried as `scan`'s
   optional query, its **sort** is slice 11, carried as `sort`'s saved mode and
   `scan`'s order, and its **routable star list** is slice 12, carried as
   `/rftoolsstorage routable <pos> <target> <on|off>` — the set is saved and filters
@@ -303,8 +318,9 @@ None. The two candidates were checked and left alone, on purpose:
   visual ghost panel, which the pin cannot express: no ghost slot kind exists, so
   there is no slot an item could be *shown* in without being stored. See slice 15's
   dev. 1.)
-- The GUI's **list controls** (compact, cycle, visible-size; its search is
-  slice 10 and its sort is slice 11, both carried) and the **two card slots beside the module's** (the type module is `@todo 1.14` upstream,
+- The GUI's **list controls** (compact, cycle, visible-size — slice 22's
+  `blocked(no list widget)`; its search is slice 10, its sort is slice 11 and
+  its ordering slice 23, all carried) and the **two card slots beside the module's** (the type module is `@todo 1.14` upstream,
   and the filter slot takes RFToolsBase's `FilterModuleItem`, which this port does
   not have), the module tooltip, JEI/TOP/XNet/RFToolsUtility compat, the
   `/rftoolsstorage list|restore` commands and the config. (The padlock and the
@@ -323,10 +339,10 @@ retired helper files and their mapping are in
 
 | Hook (SDK 0.2) | What it does |
 |---|---|
-| `register` → `Registrar` | declares the block-entity type `rftoolsstorage:storage_block_entity` over the block, attaches its `BlockEntityPart`, declares the menu's `MenuPart`, and declares the block's container (100 slots, every face, inputs and outputs) with its menu; **also** the scanner's type `rftoolsstorage:storage_scanner_block_entity` with its Part and `block_energy` (50,000 FE, 500 a move, no external drain) |
+| `register` → `Registrar` | declares the block-entity type `rftoolsstorage:storage_block_entity` over the block, attaches its `BlockEntityPart`, declares the menu's `MenuPart`, and declares the block's container (100 slots, every face, inputs and outputs) with its menu; **also** the scanner's type `rftoolsstorage:storage_scanner_block_entity` with its Part and `block_energy` (50,000 FE, 500 a move, no external drain) — and the scanner's saved `inventories` list (slice 23, upstream's key and `{c: [I; x, y, z]}` shape, absent until a refresh materialises it) |
 | `BlockEntityPart::block_entity` | gives `rftoolsstorage:modular_storage` a block entity with empty saved data (the module tier and the lock live in its compound; `Items` are the container's), and `rftoolsstorage:storage_scanner` one whose compound holds `energy`, `radius`, the list's `sortMode` and the `routable` star list (slice 12: one `{c: [I; x, y, z]}` compound a starred cell, upstream's shape; the key is absent until the first star); the storage's compound also carries the crafting pattern under `grid` (slice 15: nine stacks, cell 1 the top left, the output not saved) |
 | `right_click_block` (cancel) | install / insert / seal / withdraw, and the action-bar readout |
-| `register_commands` | `/rftoolsstorage info <pos>`, `lock <pos>`, `scan <pos> [query]`, `contents <pos> <target>` and `contents <pos> all` (two usages: a row's cell, and the list's "All routable" line as a literal), `radius <pos> <radius>`, `sort <pos> <mode>`, `routable <pos> <target> <on\|off>` (`block_pos`, `block_pos`, `word`), `export <pos> <current\|first>` (`block_pos`, `word`), `select <pos> <target>` (`block_pos`, `block_pos`), `request <pos> <item> [<count>]` (`block_pos`, `item`, `integer`), `give <pos> <item> [single]` (`block_pos`, `item`, `word`) `insert <pos> <item> [<count>]` (`block_pos`, `item`, `integer`), `grid <pos>` / `grid <pos> clear` / `grid <pos> <cell> <item>` (three usages: the readback, the literal `clear`, and `integer` + `item`) and `craft <pos> <1\|4\|8\|stack>` (`block_pos`, `word`), `tablet <pos>` (`block_pos`) |
+| `register_commands` | `/rftoolsstorage info <pos>`, `lock <pos>`, `scan <pos> [query]`, `contents <pos> <target>` and `contents <pos> all` (two usages: a row's cell, and the list's "All routable" line as a literal), `radius <pos> <radius>`, `sort <pos> <mode>`, `routable <pos> <target> <on\|off>` (`block_pos`, `block_pos`, `word`), `export <pos> <current\|first>` (`block_pos`, `word`), `select <pos> <target>` (`block_pos`, `block_pos`), `order <pos> <target> <mode>` (`block_pos`, `block_pos`, `word`), `request <pos> <item> [<count>]` (`block_pos`, `item`, `integer`), `give <pos> <item> [single]` (`block_pos`, `item`, `word`) `insert <pos> <item> [<count>]` (`block_pos`, `item`, `integer`), `grid <pos>` / `grid <pos> clear` / `grid <pos> <cell> <item>` (three usages: the readback, the literal `clear`, and `integer` + `item`) and `craft <pos> <1\|4\|8\|stack>` (`block_pos`, `word`), `tablet <pos>` (`block_pos`) |
 | `run_mod_command` | their answers (the scan costs `rfPerRequest`; its optional `query` is the GUI list's search box — every word a case-insensitive name contains or `@modid` a namespace prefix, `getMatcher`; the radius is the GUI slider's 1..20; the request prices an explicit count at a tenth of `rfPerRequest`, checks the out slot and the buffer, pulls from the scanned inventories and gives the stack to the player, or leaves it in the out slot when there is no player; the give prices one item or a stack at the whole `rfPerRequest`, has **no** out slot, and pulls straight into the player in one transaction; the insert pushes the player's stack out, pricing the walk at one `rfPerInsert` and charging it **only when the stack emptied**; `routable` is the GUI's per-inventory star, saved under upstream's `routable` key — it starts empty, and only a starred cell is routed into; `contents` is the list's row contents view, `getInventoryForBlock`'s single-row branch for a cell and its `(-1, -1, -1)` "All routable" branch for `all` — the starred rows — over the saved sort, and **free**: a listing is not a request, so it never reads or spends the buffer; `grid` is the jar's ghost crafting pattern, saved under upstream's `grid` key and read back with the result `LevelRef::recipe_for` makes of it, its cells only writable while locked; `craft` is `StorageCraftingTools.craftItems` — the batch's count maths, the engine's recipe match, the player's inventory then the locked storage as sources (`InventoriesItemSource`'s order), every take and the give in one transaction, and a short cell refusing the whole batch with what is missing; `tablet` writes the scanner cell into the held tablet's `minecraft:custom_data` (`rftoolsstorage.scanner`, the shape `tablet_link` reads) after the dispatcher's `may_touch` gate at that cell, refusing a non-scanner cell or a held non-tablet) |
 | `block_entity_ticks` / `block_entity_tick` (BlockEntityPart) | the scanner ticks: the GUI input, then the automation input, each an `rfPerInsert` attempt into the **starred** scanned inventories (slice 6; the star filter is slice 12; the GUI slot's **export choice** is slice 13 — `current` sends it only into the selected inventory and does not fall through, `first` is the walk) |
 | `Registrar::block_container` | the scanner's three slots (`SLOT_IN` 0, `SLOT_OUT` 1, `SLOT_IN_AUTO` 2): automation inserts into the auto slot only, every slot extractable, no menu |
@@ -412,6 +428,16 @@ Slice 13: `StorageScannerTileEntity.java` again (`exportC`'s field and accessors
 and `modules/scanner/tools/InventoryAccessSettings.java` (the XNet tests, read to confirm
 they are true without XNet). Read from the raw URLs into `/tmp/opencode` and deleted
 after the findings were recorded.
+Slice 23: `StorageScannerTileEntity.java` again (`moveUp`/`moveTop`/`moveDown`/
+`moveBottom`/`removeInventory` :619-690, `findInventories` :704-766 and its
+`inventoryAddNew`/`inRange`, the saved `inventories` load/save :1181-1216, the
+`scanner.up/top/down/bottom/remove` commands :1264-1278, and every walk that
+streams the list), `client/GuiStorageScanner.java` (the U/T/D/B/R buttons
+:131-135 and the `selected - 1` handlers :291-323) and
+`network/PacketGetInventoryInfo.java` (the only `findInventories` caller,
+`doscan`). Read with a shallow clone into `/tmp/opencode/rfsorder-up` at
+`fc1b18a7`, deleted after the findings were recorded; jar class-string
+cross-check in `scannerorder-11cd443/verify-first.log`.
 Slice 15: `modules/modularstorage/blocks/ModularStorageContainer.java` (the
 `.box(ghost(), CONTAINER_GRID, …)` / `.range(ghostOut(), …)` declaration and the
 ghost slots' locked-only `mayPickup`/`mayPlace`/`set`), `craftinggrid/CraftingGridInventory.java`
@@ -3772,6 +3798,297 @@ re-derivation shows a control is list-widget-only, record it
 `blocked(no list widget)` with citations instead of building a lookalike.
 The tablet's own GUI list stays `not ported` on the same gate.
 
+## Slice 22 — the scanner GUI list controls, re-derived (no version change)
+
+This slice closes slice 21's `### Next slice`: *"The **scanner GUI list controls**
+(compact, cycle and visible-size — the families every slice since 5 has carried as
+`not ported` for want of a list widget): re-derive their upstream semantics from
+`GuiStorageScanner` first (does its cycle walk the list's selected row over the
+scan-box inventories? does compact merge the list's rows?), then carry whichever
+control is expressible as saved scanner state behind a command, in the slice 11–14
+pattern."* The re-derivation (evidence:
+`ports/_shared/evidence/rftoolsstorage/scannergui-11cd443/verify-first.log`) read
+`GuiStorageScanner.java`, `StorageScannerTileEntity.java` and
+`StorageScannerData.java` at `fc1b18a7f070d0030671e1db1d3aab90699fd160` (the jar's
+exact version, `1.21-6.0.5`, sha256 `4fe6241d…81e6`), plus the modular-storage GUI
+and tile entity to locate the named controls, and cross-checked the jar's
+`GuiStorageScanner.class` strings. The answer is that **none of the three named
+controls exists on `GuiStorageScanner`** — two of them belong to the modular
+storage's GUI, and the third (visible-size) is client layout only. No code changes;
+the package stays **0.2.21** (135,098 B, sha256 `9c1201d0…8492`), and there is no
+0.2.22.
+
+**Pin:** Horizon `11cd4438f756aa5ed1fb90802dfde0cf7a9e38be`, horizon-mixins
+`e59da9094f0c2fdda6c627fe9eff22dec6a906f0`, mod API 0.2, game 26.3.
+
+### Per-control verdicts (derived first, cited)
+
+| Control (as named since slice 5) | Upstream semantics at `fc1b18a7` | Verdict |
+|---|---|---|
+| **compact** | No compact button, event or server command in `GuiStorageScanner` / `StorageScannerTileEntity` (full-file read; jar class strings: none). The mod's only compact is `GuiModularStorage`'s "z" button (`GuiModularStorage.java:207-212`) → `ModularStorageTileEntity.compact()` (`:332-347`): if locked, lift every non-empty stack out of the wrapper slots, clear them, re-insert each (merging equal stacks into fewer fuller slots). That is a modular-storage operation over its 100 slots; the scanner entity has no stack slots to merge, and its merged per-kind list (`addItemStack`) is already carried as `merge_counts`. | `blocked(no list widget)` for the scanner — not a `GuiStorageScanner` control; the modular compact is that block's own family, recorded below as a future candidate, not built here as a lookalike |
+| **cycle** | No cycle button, event or server command in `GuiStorageScanner` / `StorageScannerTileEntity` (its complete command list is `clearGrid`, `scanner.up/top/down/bottom/remove`, `scanner.toggleRoutable`, `scanner.setView`, `getScannerInfo`). Row selection is a direct `WidgetList` selection (`select` → `getInventoryOnServer` → `getInventoryForBlock` sets `lastSelectedInventory`; row 0 is the `(-1,-1,-1)` "All routable" sentinel) — already carried (slice 13 `select`/`export current`, slice 14 `contents`). The modular GUI's cycle button (`GuiModularStorage.java:120-125`) calls `ModularStorageTileEntity.cycle()` (`:314-328`), whose body is entirely commented out `@todo 1.14`: it does nothing. The tablet cycle is slice 21's, carried. A next-row cycle over the scanner's selection would invent a control upstream does not have. | `blocked(no list widget)` — no lookalike; the hypothesised A→B→A row-cycle assertion has no upstream control to assert against |
+| **visible-size** | The scanner's only size control is the wide-view toggle: `StorageScannerData` (`:10-12`) is `(radius, exportC, wideview, NAME)` by default, codec key `wideview`, and `toggleView` sends `scanner.setView`. Its effects are all client layout: storage panel width 120/45 (`getStoragePanelWidth`, `GuiStorageScanner.java:232-234`), item columns 6/10 (`:443`), and the storage lines' name label plus routable choice shown only when wide (`:569-590`). No server behaviour reads `wideview`. This port's scanner has no list screen (the readout is the `scan`/`contents` replies), so persisting the flag behind a `view` command would change nothing observable. The modular GUI's `viewMode` (list/columns/icons, 1/2/12 columns) is the same layout-only class on the other block. | `blocked(no list widget)` — a saved bool with no observable behaviour is dead state, not a carry |
+
+### What the scanner GUI's list controls actually are
+
+For the record (and the next slice): the storage list's own buttons are
+**up/top/down/bottom/remove** (`GuiStorageScanner.java:131-135,200-204`), sending
+the selected row's inventory index (`selected - 1`, row 0 being "All routable") to
+`moveUp`/`moveTop`/`moveDown`/`moveBottom`/`removeInventory`
+(`StorageScannerTileEntity.java:619-683`), which reorder or shrink the **saved**
+`inventories` list (`:96`, saved/loaded under `inventories` at `:1216`/`:1181`).
+`findInventories` keeps still-valid cells in their saved order and appends new
+finds, so that order is the walk order for inject, request and give. This port
+walks the box per command and keeps no saved list (slices 12/14 deviations), so
+the ordering buttons are a genuine saved-state family — but it is not one of the
+three named families this slice was briefed on, and carrying it means giving the
+scanner a saved-inventories lifecycle every walk then follows. It is the next
+slice (below), not smuggled into this one.
+
+### Coverage (the families this slice changes)
+
+| Family | State |
+|---|---|
+| compact (scanner) | **blocked(no list widget)** — no such control on `GuiStorageScanner`; the named compact is `GuiModularStorage`'s, over the modular storage's slots (cited above) |
+| cycle (scanner row selection) | **blocked(no list widget)** — no such control upstream; direct row selection already carried (slices 13/14) |
+| visible-size / wideview | **blocked(no list widget)** — client panel/column layout only (`wideview`); no server-observable behaviour to carry |
+| scanner list ordering (up/top/down/bottom/remove over the saved `inventories` list) | **not ported** — the genuine remaining scanner-list family; next slice below |
+| the modular storage's compact | **not ported** — a real server merge op on that block (`compact()`, cited above), expressible as a command over its slots in its own slice; not a scanner control |
+| everything slices 0–21 carried | **unchanged and re-proved** — full e2e leg re-run this slice (below); package byte-identical |
+
+### Next slice
+
+The scanner list's **ordering controls** — up/top/down/bottom/remove over a saved
+`inventories` list, the buttons `GuiStorageScanner` actually has
+(`StorageScannerTileEntity.java:619-683`): give the scanner upstream's saved list
+(`inventories`, `{c: [I; x, y, z]}` entries; still-valid cells keep their order
+across a refresh, new finds append in box order), carry the five moves as
+commands over that saved order in the slice 11–14 pattern, and make every walk
+(scan readout aside: the tick's export walk, `request`, `give`, `insert`) follow
+the saved order. The concrete assertion: with two starred chests A (first in box
+order) and B, `export first` lands the in-slot stack in A; after moving B to the
+top, the same stack lands in B only (its `Items` parsed, the buffer down exactly
+one `rfPerInsert`, A untouched), and the saved order survives a relaunch. The
+modular storage's `compact` (merge its slots' equal stacks, locked only) is the
+smaller alternative if the ordering lifecycle proves too wide for one slice.
+
+## Slice 23 — the scanner list's ordering controls (version 0.2.22)
+
+This slice closes slice 22's `### Next slice`: *"The scanner list's **ordering
+controls** — up/top/down/bottom/remove over a saved `inventories` list …
+give the scanner upstream's saved list (`inventories`, `{c: [I; x, y, z]}`
+entries; still-valid cells keep their order across a refresh, new finds
+append in box order), carry the five moves as commands over that saved order
+in the slice 11–14 pattern, and make every walk (… the tick's export walk,
+`request`, `give`, `insert`) follow the saved order."* The semantics were
+derived first (evidence:
+`ports/_shared/evidence/rftoolsstorage/scannerorder-11cd443/verify-first.log`:
+`StorageScannerTileEntity.java` and `GuiStorageScanner.java` at `fc1b18a7`,
+plus a jar class-string cross-check — every control is in the shipped jar).
+
+**Pin:** Horizon `11cd4438f756aa5ed1fb90802dfde0cf7a9e38be`, horizon-mixins
+`e59da9094f0c2fdda6c627fe9eff22dec6a906f0`, mod API 0.2, game 26.3.
+**Version 0.2.22.**
+
+### Per-control verdicts (derived first, cited)
+
+| Control | Upstream semantics at `fc1b18a7` | Verdict |
+|---|---|---|
+| **up** | GUI "U" (`GuiStorageScanner.java:131`, event `:200`) → `moveUp()` sends `selected - 1` (`:291-294`) → `scanner.up` (`StorageScannerTileEntity.java:1265`) → `moveUp(index)` (`:619-631`): no-op if `index <= 0` or `>= size`, else swap with the row above, `setChanged()` | **carried** — `/rftoolsstorage order <pos> <target> up` over the saved list |
+| **top** | "T" (`:132`, `:201`) → `moveTop` (`:298-302`, `scanner.top` `:1268`) → `moveTop(index)` (`:633-644`): same guards, else remove + insert at 0 | **carried** — `order … top` |
+| **down** | "D" (`:133`, `:202`) → `moveDown` (`:305-309`, `scanner.down` `:1271`) → `moveDown(index)` (`:646-658`): no-op if `index < 0` or `>= size - 1`, else swap with the row below | **carried** — `order … down` |
+| **bottom** | "B" (`:134`, `:203`) → `moveBottom` (`:312-316`, `scanner.bottom` `:1274`) → `moveBottom(index)` (`:660-671`): same guards as down, else remove + append | **carried** — `order … bottom` |
+| **remove** | "R" (`:135`, `:204`) → `removeFromList` (`:319-322`, `scanner.remove` `:1277`) → `removeInventory(index)` (`:673-690`): no-op if `index < 0`/`>= size`, or if the cell is in `inventoriesFromXNet` ("Cannot remove inventories from xnet"); else remove from `inventories` and the `craftingInventories` subset. The star is untouched; the cell returns only when a refresh re-finds it (appended) | **carried** — `order … remove`; the XNet sub-guard is vacuous (no XNet feeds this scanner — deviation 28) and the crafting subset has no counterpart (crafting manager not ported) |
+| **refresh** (the lifecycle under all five) | `inventories` is a saved list (field `:96`; saved `:1213-1216` as `{c: [I; x, y, z]}`, loaded `:1181-1188`). Its only refresher is `findInventories` (`:704-766`), called solely by `PacketGetInventoryInfo` with `doscan = true` (`:80`; the GUI's scan event): still-valid cells keep their saved order first (`:725-748`), new finds append in x, z, y box order (`:751-758`). Every walk streams the saved list in order — tick inject (`:304`), screen insert (`:275`), give (`:336`), request all-row (`:1079`), automation request/insert (`:822`, `:933`), counts (`:378`), contents all-row (`:1138`) | **carried** — saved `inventories` key; refreshes on this port's list-surface commands (scan/tablet scan, star on, select, order); walks never refresh — deviations 26–27 |
+
+No control is `blocked(<symbol>)`: the pin surfaces all exist — saved-compound
+list read/write (`merge_data`, slices 12–13), typed command dispatch with a
+`block_pos` target and a `word` mode (`register_commands`, slices 11–14), and
+the walks themselves. The GUI's row-index addressing becomes a target cell
+(deviation 26), the only surface change.
+
+### What the slice does
+
+- **The saved list.** `inventories` under upstream's key and shape, read by
+  `saved_inventories` (absent until first materialised — a pre-0.2.22 scanner
+  walks the box order as before), written by refreshes and moves. It is the
+  tick's, contents' and the routing walks' candidate order
+  (`walk_candidates`): saved list as-is when present, structural box order
+  when absent; a shrunk radius filters it to the box.
+- **The refresh** (`merged_order`/`refreshed_order`): structural finds (in
+  box, not the scanner, not another scanner, item capability) merged over the
+  saved order by `runtime::merge_saved_order` — saved cells still structural
+  keep their order, new finds append. Saved by the list-surface commands
+  (the scan readout incl. the tablet's, a star **on**, `select`, and `order`
+  itself); star **off** saves no refresh (slice 19's removal path).
+- **The moves** (`runtime::apply_order_move`, upstream's guards verbatim):
+  clamp/no-op at both ends and out of range, swap for up/down,
+  remove-and-insert for top/bottom, plain removal — answered
+  `order <x> <y> <z> <move>`, the list saved back either way (a clamped move
+  on a never-refreshed scanner still materialises the refreshed list).
+- **The walks follow it**: `scan_targets` now iterates the candidate order
+  instead of the box (contents all-row, request, give, insert, tick inject),
+  and `scan_found` merges kinds in refreshed saved order (the amount sort's
+  stable base). The selected-container export route (slice 13) is unchanged
+  — upstream's selected branch bypasses the list too.
+
+### Deviations this slice adds
+
+26. **A target cell and list-surface refreshes stand in for the GUI's selected
+    row and its scan packet.** Upstream's buttons send `selected - 1` from a
+    widget this port has no screen for, and its list refreshes only on
+    `PacketGetInventoryInfo(doscan = true)`. The port's list surfaces are
+    commands (every scanner slice since 5), so `order` names the target cell
+    (the `routable`/`select` precedent) and the scan-family commands that
+    refresh are the scan readout (the tablet's incl.), a star on, a selection
+    and a move. The routing walks, the contents view and the tick never
+    refresh — so a `remove`d row stays out of every walk until one of those
+    commands re-finds it, appended at the end, exactly upstream's doscan
+    behaviour. A scanner with no saved list yet walks the structural box
+    order, as every slice before this one did.
+27. **The refresh list is structural, and appends in this port's box order.**
+    Upstream's `findInventories` also asks `canPlayerAccess(fakePlayer, p)`
+    (`canEntityDestroy` under `scannerNoRestrictions`) — the claimed-land
+    check the pin still cannot express (`blocked(no permission query)`,
+    slice 5 deviation 3). The port's refresh therefore lists cells
+    structurally (in box, not a scanner, capability answers) and leaves
+    authorization to each walk's `may_use_target` (slices 16/19), so a locked
+    or out-of-reach cell keeps its row but is never touched by a caller who
+    may not use it. New finds append in `scan_positions` order (x, y, z)
+    where upstream's new-find loop is (x, z, y): the two differ only for
+    same-x cells that differ in both y and z; same-layer rigs (every leg
+    here) are identical.
+28. **Moves need no target authorization, and remove's XNet guard is vacuous.**
+    `order` asks only the dispatcher's scanner gate (owner/operator, slices
+    16/19): reordering rows touches no inventory's items, and `remove` must
+    stay possible on a since-locked or since-removed cell — the slice-19
+    star-removal reasoning. Upstream's `removeInventory` XNet refusal guards
+    `inventoriesFromXNet`, which only XNet feeds (empty without it, slice 12
+    deviation 3); this port never populates it. The `craftingInventories`
+    subset removal likewise has no counterpart (the crafting manager is the
+    jar's own WIP family, not ported).
+
+**Changelog (0.2.22).** New `/rftoolsstorage order <pos> <target>
+<up|top|down|bottom|remove>` command: the scanner's GUI ordering buttons over
+its saved `inventories` list (upstream's key and `{c: [I; x, y, z]}` shape).
+The list is refreshed by the scan, a star, a selection or a move — still-valid
+rows keep their saved order, new finds append — moves clamp at the ends
+exactly as upstream's buttons do, `remove` takes a row out until the next
+refresh re-finds it at the end, and every walk (tick export, request, give,
+insert, contents) follows the saved order, which survives a relaunch. Scanners
+saved before this version have no list and keep walking the box order until
+their first refresh.
+
+### Red → green
+
+Four runtime rules were written first and stubbed to the pre-slice behaviour
+(`word` empty/`from_word` nothing, `apply_order_move` a no-op,
+`merge_saved_order` the box order ignoring the saved list, `order_line`
+empty) and the suite run **before** implementing them
+(`scannerorder-11cd443/slice23-red.log`): `87 passed; 4 failed`,
+`TEST_EXIT:101` — the clamp, remove, refresh-merge and reply tests. Green:
+**92 passed** (87 + 4 runtime + 1 glue), `CLIPPY_EXIT:0`, `FMT_EXIT:0`.
+
+### In game (`ports/_shared/evidence/rftoolsstorage-e2e/`)
+
+| Leg | Log | Verdict |
+|---|---|---|
+| default, the launcher-built 0.2.22 package | `e2e-scannerorder.log` | **PASS** + `EXIT:0` |
+| control (the same Nightly without the package) | `e2e-scannerorder-control.log` | **FAIL** + `EXIT:1` (`{"error":"unknown item rftoolsstorage:storage_scanner"}`) |
+| `SELFTEST=scannerorder` (also `SCANNERORDER_SELFTEST=1`) | `e2e-scannerorder-selftest.log` | **FAIL** + `EXIT:1` — *"the export-first stack landed in A (Items[0] minecraft:stone x64, B 0) for one rfPerInsert (energy 4980), so this inverted assertion fails as it must"* |
+
+The new legs (lines in `e2e-scannerorder.log`): a cleared radius-2 box, the
+saved list reset (`data remove … inventories`, asserted absent), two empty
+starred chests — A on z (first in the x-major box walk), B on x — and
+`export first`:
+
+```
+saved inventories (box order): [{c: [I; $A…]}, {c: [I; $B…]}]     (A before B, parsed)
+baseline: in-slot '', A 64 (Items[0] minecraft:stone), B 0, energy 4980
+order B top: rftoolsstorage:storage_scanner: order … top          (saved list re-parsed B-first)
+order B top again (clamp): … top                                   (saved list unchanged, B-first)
+B top: in-slot '', A 64, B 64 (Items[0] minecraft:stone), energy 4980
+order B down: … down                                               (saved list re-parsed A-first)
+B down: in-slot '', A 128, B 64, energy 4980
+order A bottom: … bottom                                           (saved list re-parsed B-first)
+order B remove: … remove                                           (saved list: A present, B absent)
+B removed: in-slot '', A 192, B 64, energy 4980
+saved inventories after the relaunch: … A present, B absent …
+scan after the relaunch: … minecraft:stone 256 …                   (the refresh re-finds B)
+saved inventories (refresh re-appended B): … A before B …
+order B up: … up                                                   (saved list re-parsed B-first)
+B up after the relaunch: in-slot '', A 192, B 128 (Items[0] minecraft:stone), energy 4980
+```
+
+Every tick leg sets the buffer back to 5,000 and reads it back at 4,980 —
+exactly one `rfPerInsert` — with the recipient's `Items[0]` parsed and the
+other chest's total unchanged, so each move's effect is the order, not the
+rig. The remove leg is the exclusion proof: B, still starred and first after
+the bottom move, takes nothing once removed (A 192, B stays 64). All earlier
+phases pass in the same run (trap 1 below records the one harness fix the
+saved list forced in the export phase).
+
+### Coverage (the families this slice changes)
+
+| Family | State |
+|---|---|
+| `order <pos> <target> <up\|top\|down\|bottom\|remove>`, its parsed reply | **tested** — all five replies parsed in game; the words, clamps and reply shape unit-tested (`the_ordering_moves_are_the_guis_five_buttons_and_clamp_at_the_ends`, `the_order_reply_names_the_cell_and_the_move`) |
+| move semantics: swap (up/down), take-out-insert (top/bottom), clamp at both ends and out of range, no wrap | **tested** — unit rules for every guard incl. negative/empty; in game a repeated `top` on the first row leaves the saved list untouched |
+| `remove`: row leaves the saved list, star untouched, walks skip it, refresh re-finds it appended | **tested** — in game (B removed-but-starred takes nothing; the post-relaunch scan re-appends it after A, parsed); unit (`removing_a_row_takes_only_that_cell_out_of_the_saved_order`) |
+| refresh merge: saved order preserved for still-valid cells, gone cells drop, new finds append in box order, duplicates collapse | **tested (unit + in game)** — `a_refresh_keeps_the_saved_order_and_appends_new_finds_in_box_order`; in game box order on materialisation and the re-append after remove |
+| every walk follows the saved order (tick export leg here; request/give/insert/contents share `scan_targets`/`walk_candidates`) | **tested** — tick legs for top/down/bottom/remove/up above; request/give/insert/contents legs pass unchanged in the same run (their chests are starred singles, so the order cannot change their recipient — recorded, not re-asserted per walk) |
+| saved shape (`inventories` = `{c: [I; x, y, z]}` list, upstream's key) and round trip | **tested (unit glue + in game)** — `the_inventories_list_round_trips_in_upstreams_shape`; in game the block data is parsed before/after every move and after a relaunch |
+| the order survives a relaunch, behaviourally | **tested** — after quit + re-entry the saved list parses (A only), the refresh appends B, `up` puts B first and the next stack lands in B only |
+| absent list (pre-0.2.22 scanner): walks use the box order until first refresh | **tested by construction** — `walk_candidates`' `None` arm is the pre-slice walk; the default absent-key assertions are the glue test's, and every earlier phase passes before any refresh on their scanner |
+| `remove`'s XNet refusal / `craftingInventories` subset | **not applicable (vacuous)** — no XNet feeds the scanner, no crafting manager (deviation 28) |
+| the GUI list widget itself; compact/cycle/visible-size | **not ported** — `blocked(no list widget)`, slice 22 (unchanged) |
+
+### Traps this slice paid for
+
+1. **The saved list is history, and older legs felt it.** The first full run
+   failed in the slice-13 export phase: "export first" now walks the saved
+   list, whose first materialisation (the slice-5 scan, at the A cell) put A
+   ahead of B, so the walk sent the stack to A (128) where the leg expected
+   box-first B (its assertion predates the saved list). That is upstream's
+   preservation rule working as derived — the harness fix is to reset the
+   list (`data remove block … inventories`, asserted absent) at the export
+   phase's rigging, so its refresh materialises the box order it asserts.
+   Any future leg that asserts a walk's recipient by box order must either
+   reset the list or order its rows explicitly.
+2. **`data remove block` works on the mod compound at this pin** (measured:
+   the reset asserts `Found no elements matching inventories`, and the same
+   reset opens the ordering phase). It is the only way to un-materialise the
+   list — `merge_data` can set a key but never remove one (slice 1's
+   `NO_MODULE` sentinel trap, avoided here because `data remove` exists).
+3. **A clamped move still answers and still saves.** Upstream's buttons are
+   disabled at the ends and its methods return silently; the command has no
+   disabled state, so it answers the same `order …` line and persists the
+   refreshed list. The clamp is proved by the saved list parsing unchanged,
+   not by the reply.
+4. **Refresh triggers are observable.** Because request/give/insert do not
+   refresh, a chest placed after the last list command is invisible to them
+   until it is starred, selected, scanned or ordered — the same constraint
+   upstream's GUI flow has (its actions act on the last scan's list). The
+   e2e's routing legs all star their chest first, as a player would.
+
+### Next slice
+
+The **modular storage's compact** — the mod's real compact (slice 22's
+derivation): `GuiModularStorage`'s "z" button →
+`ModularStorageTileEntity.compact()` (`:332-347` at `fc1b18a7`): locked only;
+lift every non-empty stack out of the wrapper slots, clear them, re-insert
+each (merging equal stacks into fewer fuller slots), `setChanged()`. Carried
+as `/rftoolsstorage compact <pos>` over the storage's 100 slots in the
+slice 2/15 pattern (the pure merge rule in `runtime`, the slot lift/reinsert
+in one transaction in `support`). Concrete assertion: a locked storage
+holding stone 10 (slot 0), stone 64 (slot 1) and stone 20 (slot 2) — seeded
+through the menu/`Items` — compacts to slot 0 = 30 stone, slot 1 = 64, slot 2
+empty (parsed from the block's `Items` entries), the total still 94, an
+unlocked storage refuses and changes nothing, and the result survives a
+relaunch in the reopened grid. The scanner GUI's compact/cycle/visible-size
+stay `blocked(no list widget)` (slice 22), and the XNet access settings stay
+out (no XNet at the pin).
+
 ## Verification
 
 Skills: superpowers/using-superpowers, writing-plans, test-driven-development, systematic-debugging, verification-before-completion; BeautifulRust/rust-best-practices, rust-port
@@ -3779,6 +4096,59 @@ Skills: superpowers/using-superpowers, writing-plans, test-driven-development, s
 Full evidence in [`VALIDATION.md`](VALIDATION.md); the e2e logs are in
 `ports/_shared/evidence/rftoolsstorage-e2e/` (the game legs) and
 `ports/_shared/evidence/rftoolsstorage/` (the ladder, package and fits).
+
+**Slice 23 — the scanner list's ordering controls (2026-12-12, pin `11cd443`, version 0.2.22)**
+
+| Step | Command | Result |
+|---|---|---|
+| Derivation (verify-first) | upstream `StorageScannerTileEntity`/`GuiStorageScanner`/`PacketGetInventoryInfo` at `fc1b18a7` + jar class strings + tree grep | all five controls + the refresh lifecycle carried, cited per control (`scannerorder-11cd443/verify-first.log`); clone deleted after recording |
+| Red proof (rules) | `cargo test` with the four ordering rules stubbed to the pre-slice behaviour | **FAILED. 87 passed; 4 failed**, `TEST_EXIT:101` (`scannerorder-11cd443/slice23-red.log`) |
+| Runtime + glue tests | `cargo test` (slot, remote forwarded, `BUILD_LOCAL` unset) | **92 passed**, 0 failed, `TEST_EXIT:0` (`slice23-test.log`, `sdk-test.log` refreshed) |
+| Lints | `cargo clippy --all-targets -- -D warnings` (slot, remote forwarded) | `CLIPPY_EXIT:0`, 0 warnings (`slice23-clippy.log`) |
+| Formatting | `rustfmt --edition 2024 --check src/{lib,support,runtime}.rs` | `FMT_EXIT:0` (`slice23-fmt.log`) |
+| SDK gate | `cargo horizon-mod check` (`BUILD_LOCAL=1`, local) | `TREE_CHECK_EXIT:0` — *"uses 602 items of the API … Made for 11cd443."* (`slice23-tree-check.log`) |
+| Package | `rm -f Cargo.lock && cargo horizon-mod build`, twice in one slot run (`BUILD_LOCAL=1`, local) | **141,182 B**, SHA-256 `cacc96770528823e3127ed8e8f1f409a47454db7642ec4586e282f594ae0bed9`, **`cmp`-identical** (`slice23-build.log`); README and manifest edited before the build, gate says `package matches the tree` |
+| Package check | `cargo horizon-mod check rftoolsstorage.hmod` | `rftoolsstorage 0.2.22 (native-mod, format native-1/11cd443…/e59da90…, for 26.3)`, **141,182 bytes**, `FILE_CHECK_EXIT:0` (`slice23-build.log`) |
+| Entries | `unzip -l rftoolsstorage.hmod` | **71 files**, no `Cargo.lock` |
+| fits, the pin | `cargo horizon-mod fits … --build 11cd4438…38be` | `11cd443  made for`, `FITS_PIN_EXIT:0` |
+| fits, another build | `cargo horizon-mod fits … --build 0b14f8ac…ca4` | `FITS_OTHER_EXIT:1` — items removed at that build; correctly refused |
+| launcher build | `BUILD_LOCAL=1 ports/tools/launcher-game.sh build rftoolsstorage` | exit 0 (`slice23-launcher-build.log`) |
+| in game | `build-slot.sh e2e … -- bash tools/e2e.sh` (`CONTROL_GAME=`, `BUILD_LOCAL=1`) | **PASS** + `EXIT:0` (`rftoolsstorage-e2e/e2e-scannerorder.log`) — ordering legs parsed (baseline A 64 → B top B 64/A untouched → down A 128 → bottom+remove A 192, B keeps 64 → relaunch + refresh + up B 128), every earlier phase green in the same run |
+| control | the same leg on the Nightly without the package | **FAIL** + `EXIT:1` (`{"error":"unknown item rftoolsstorage:storage_scanner"}`) |
+| selftest | `SELFTEST=scannerorder` (asserts the export-first stack did NOT land in A) | **FAIL** + `EXIT:1` — *"the export-first stack landed in A (Items[0] minecraft:stone x64, B 0) for one rfPerInsert (energy 4980), so this inverted assertion fails as it must"* |
+| e2e gate | `check-e2e-logs.py rftoolsstorage-e2e --strict` and `check-e2e-logs.py rftoolsstorage --strict` | `logs=78 ok=78` and `logs=11 ok=11`, both exit 0 |
+| slice gate | `check-slice.py rftoolsstorage --strict` | `ok rftoolsstorage: pin, ladder, both verdicts, notes`, exit 0 |
+| package gate | `verify-sdk-package.py rftoolsstorage` | `1/1 package(s) verified`, exit 0 (`package matches the tree`, `92 passed` via refreshed `sdk-test.log`, R9) |
+| recipe types | `check-recipe-types.py rftoolsstorage` | `rftoolsstorage: ok`, exit 0 |
+| skills gate | `check-skills.py --notes ports/rftoolsstorage --strict` | PASS |
+
+Scoped `BUILD_LOCAL=1` (local): horizon-mod check/build/fits, launcher build, e2e legs. Unit/clippy/fmt ran forwarded to the remote slot with `BUILD_LOCAL` unset.
+
+**Slice 22 — the scanner GUI list controls, re-derived (2026-12-12, pin `11cd443`, no version change)**
+
+| Step | Command | Result |
+|---|---|---|
+| Derivation (verify-first) | upstream `GuiStorageScanner`/`StorageScannerTileEntity`/`StorageScannerData` at `fc1b18a7` + jar class strings + current-tree grep | no compact/cycle control on the scanner GUI; wideview is client layout only — all three named families `blocked(no list widget)` with citations (`scannergui-11cd443/verify-first.log`) |
+| Runtime + glue tests | `cargo test` (slot, remote forwarded, `BUILD_LOCAL` unset) | **87 passed**, 0 failed, `TEST_EXIT:0` (`slice22-test.log`, `sdk-test.log` refreshed) |
+| Lints | `cargo clippy --all-targets -- -D warnings` (slot, remote forwarded) | `CLIPPY_EXIT:0`, 0 warnings (`slice22-clippy.log`) |
+| Formatting | `rustfmt --edition 2024 --check src/{lib,support,runtime}.rs` | `FMT_EXIT:0` (`slice22-fmt.log`) |
+| SDK gate | `cargo horizon-mod check` (`BUILD_LOCAL=1`, local) | `TREE_CHECK_EXIT:0` — *"uses 599 items of the API … Made for 11cd443."* (`slice22-tree-check.log`) |
+| Package | `rm -f Cargo.lock && cargo horizon-mod build`, twice in one slot run (`BUILD_LOCAL=1`, local) | **135,098 B**, SHA-256 `9c1201d078efe593fe4fc0b79a5a7518a3e7d664ed184f6418182e7be9d38492`, **`cmp`-identical** and byte-identical to 0.2.21 — no code changed (`slice22-build.log`) |
+| Package check | `cargo horizon-mod check rftoolsstorage.hmod` | `rftoolsstorage 0.2.21 (native-mod, format native-1/11cd443…/e59da90…, for 26.3)`, **135,098 bytes**, `9c1201d0…8492`, `FILE_CHECK_EXIT:0` (`slice22-build.log`) |
+| Entries | `unzip -l rftoolsstorage.hmod` | **71 files**, no `Cargo.lock` |
+| fits, the pin | `cargo horizon-mod fits … --build 11cd4438…38be` | `11cd443  made for`, `FITS_PIN_EXIT:0` |
+| fits, another build | `cargo horizon-mod fits … --build 0b14f8ac…ca4` | `FITS_OTHER_EXIT:1` — 7 items removed at that build; correctly refused |
+| launcher build | `BUILD_LOCAL=1 ports/tools/launcher-game.sh build rftoolsstorage` | tag `native-11cd443-f9f1b58d75ce`, exit 0 (`slice22-launcher-build.log`) |
+| in game | `build-slot.sh e2e … -- bash tools/e2e.sh` (`CONTROL_GAME=`, `BUILD_LOCAL=1`) | **PASS** + `EXIT:0` (`rftoolsstorage-e2e/e2e-scannergui.log`) — every earlier phase incl. slices 19/20/21 composition green in the same run |
+| control | the same leg on the Nightly without the package | **FAIL** + `EXIT:1` (`{"error":"unknown item rftoolsstorage:storage_scanner"}`) |
+| selftest | `SELFTEST=tabletcycle` (asserts the first cycled scan saw dirt 32 and charged nothing) | **FAIL** + `EXIT:1` — *"the first cycled scan named '… minecraft:stone 64 (4900/50000 FE)' and charged 100 FE …"* |
+| e2e gate | `check-e2e-logs.py rftoolsstorage-e2e --strict` and `check-e2e-logs.py rftoolsstorage --strict` | `logs=75 ok=75` and `logs=11 ok=11`, both exit 0 |
+| slice gate | `check-slice.py rftoolsstorage --strict` | `ok rftoolsstorage: pin, ladder, both verdicts, notes`, exit 0 |
+| package gate | `verify-sdk-package.py rftoolsstorage` | `1/1 package(s) verified`, exit 0 (`package matches the tree`, `87 passed` via refreshed `sdk-test.log`, R9) |
+| recipe types | `check-recipe-types.py rftoolsstorage` | `rftoolsstorage: ok`, exit 0 |
+| skills gate | `check-skills.py --notes ports/rftoolsstorage --strict` | PASS |
+
+Scoped `BUILD_LOCAL=1` (local): horizon-mod check/build/fits, launcher build, e2e legs. Unit/clippy ran forwarded to the remote slot with `BUILD_LOCAL` unset.
 
 **0.2.21 — the tablet hotbar cycle (2026-12-12, pin `11cd443`)**
 

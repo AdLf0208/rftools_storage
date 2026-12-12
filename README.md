@@ -65,6 +65,15 @@ jar's `getInventoryForBlock` never spends the buffer); a cell the scan did not f
 outside the box, the scanner itself, another scanner or an empty cell — is refused
 with `… is not an inventory in the scan box`.
 
+`/rftoolsstorage order <x> <y> <z> <tx> <ty> <tz> <up|top|down|bottom|remove>` is the list's
+**ordering buttons** over the scanner's saved inventory list (upstream's `inventories`, saved
+in the same `{c: [I; x, y, z]}` shape as the star list). The scan refreshes the list —
+still-valid rows keep their saved order, new finds append — and so do a star, a selection and
+a move; the tick and the routing walks then follow the saved order without refreshing, so a
+`remove`d row stays out until the next scan re-finds it at the end. A move at either end
+changes nothing (upstream's buttons clamp there and never wrap), and the order is saved with
+the block, so it survives a relaunch.
+
 **The tablet (the scanner's remote screen).** `rftoolsstorage:tablet_scanner` is
 the jar's handheld remote. A right click resolves a scanner — the one linked in
 the item's `minecraft:custom_data` (`rftoolsstorage.scanner = [x, y, z]`), else the
@@ -117,6 +126,7 @@ locked. The visual ghost panel itself is not ported — the pin has no ghost slo
 | `/rftoolsstorage routable <x> <y> <z> <tx> <ty> <tz> <on\|off>` | stars (or un-stars) an inventory in the box: only starred inventories are routed into |
 | `/rftoolsstorage export <x> <y> <z> <current\|first>` | the list's export choice: `current` exports only into the selected inventory (refusing, not falling through), `first` is the starred walk; saved with the block |
 | `/rftoolsstorage select <x> <y> <z> <tx> <ty> <tz>` | the list's selected row, which `export … current` exports into; saved with the block |
+| `/rftoolsstorage order <x> <y> <z> <tx> <ty> <tz> <up\|top\|down\|bottom\|remove>` | reorders the scanner's saved inventory list (the GUI's U/T/D/B/R buttons); every walk follows it, saved with the block |
 | `/rftoolsstorage contents <x> <y> <z> <tx> <ty> <tz>` | one list row's contents — that inventory, starred or not; free (a listing is not a request) |
 | `/rftoolsstorage contents <x> <y> <z> all` | the list's "All routable" row: only the **starred** inventories' contents; free |
 | `/rftoolsstorage request <x> <y> <z> <item> [n]` | pulls a kind out of the scanned inventories into the player (a tenth price for an explicit count) |
@@ -152,8 +162,10 @@ from the inventories — never the out slot's own contents.
 
 The crafting manager (a WIP in the jar itself), the storage scanner's GUI **list
 widget** (its search is carried as `scan`'s query, its sort as `sort`, its
-per-inventory star as `routable`, its export choice as `export`/`select` and its
-per-row contents as `contents`; compact, cycle and visible size are not) and the
+per-inventory star as `routable`, its export choice as `export`/`select`, its
+per-row contents as `contents` and its ordering buttons as `order` over the
+saved inventory list; compact, cycle and visible size are not — slice 22
+derived that none of the three is a scanner control) and the
 out slot's fill for the
 no-player fallback, the XNet access settings (per-path input/output permissions), the storage control screen module (the give path's own
 caller; its behaviour is carried as `/rftoolsstorage give`),
@@ -183,7 +195,7 @@ the old `.hnmod` pin (`1d63e0a5…` / `5a64af93…`) is retired with the format.
 
 ```sh
 cd ports/rftoolsstorage
-cargo test                                    # the pure rules: 58 runtime tests + 8 glue tests (66)
+cargo test                                    # the pure rules: 82 runtime tests + 10 glue tests (92)
 cargo clippy --all-targets -- -D warnings
 rustfmt --edition 2024 --check src/lib.rs src/support.rs src/runtime.rs
 cargo horizon-mod check                       # the SDK gate: format, manifest, code, API usage
@@ -209,7 +221,7 @@ Evidence and the exact commands: [`VALIDATION.md`](VALIDATION.md).
 ## Layout
 
 ```
-horizon-mod.toml        the only manifest: id, version 0.2.15, api "0.2", side "both",
+horizon-mod.toml        the only manifest: id, version 0.2.22, api "0.2", side "both",
                         capabilities, [native] game/horizon/mixins
 Cargo.toml              one crate; horizon-mod-api from .horizon/sdk
 src/lib.rs              the one #[mod_api::horizon_mod] impl Hooks (register, right_click_block,
