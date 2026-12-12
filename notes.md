@@ -3552,13 +3552,257 @@ switch changing which `rfPerRequest` scan is shown, not just a command
 answering. The scanner GUI's compact/cycle/visible-size controls and the
 tablet's own list widget stay `not ported` (no list widget at this pin).
 
+## Slice 21 — the tablet hotbar cycle (version 0.2.21)
+
+This slice closes slice 20's `### Next slice`: *"carry the tablet's link list
+as a command over the item's `custom_data` (one `rftoolsstorage.scanner` cell
+today; the cycle walks a saved list of cells), proved in game by linking two
+scanners, cycling the held tablet, and asserting the far right click's parsed
+menu title/buffer switches from the first linked scanner's scan to the
+second's."* Each piece was re-verified against the current tree and the
+upstream source first (evidence:
+`ports/_shared/evidence/rftoolsstorage/tabletcycle-11cd443/verify-first.log`):
+
+| Piece | Verdict (pre-slice) | Evidence |
+|---|---|---|
+| link **read** | live, single cell | `support.rs` `tablet_link` reads `minecraft:custom_data` → `rftoolsstorage.scanner` int array via `runtime::tablet_linked_pos` (exactly 3 ints; short/long is no link) |
+| link **write** | live, single cell only | `/rftoolsstorage tablet <pos>` (`tablet_link_readout`) writes that one cell via `tablet_link_patch` + `apply_components` + `set_inventory_slot`; refuses a non-scanner cell and a held non-tablet. No list, no current index existed |
+| active-link resolution | live | `tablet_use` → `tablet_target(linked, linked_is_scanner, nearest)`: a present link always wins; a live link scans from far, a stale link refuses before any scan with no fallback, only an absent link falls back to the nearest scanner in reach |
+| cycle surface | **missing** | no command walked a list; upstream's cycle is `IItemCycler.cycle` (see below) |
+
+### Upstream cycle semantics (cited, re-derived)
+
+`StorageScannerTabletItem` extends RFToolsBase's `TabletItem`
+(`RFToolsStorage` `1.21_neo` @ `fc1b18a7f070d0030671e1db1d3aab90699fd160`,
+`StorageScannerTabletItem.java:7`). The tablet holds up to `NUM_SLOTS = 6`
+containing items (`RFToolsBase` `1.21_neo` @
+`408846717a6a3b46943e3a8bbdfea4d020ceb94e`, `TabletContainer.java:20`), each an
+`ITabletSupport` item installed through the tablet GUI
+(`TabletContainer.java:23`, `TabletItem.setContainingItem` TabletItem.java:110-121);
+for a scanner that containing item is a `StorageControlModuleItem`, which
+carries its scanner cell as a `GlobalPos` set by right-clicking the scanner
+(`StorageControlModuleItem.java:46,100-126`) and whose `openGui` reads that
+cell back (`:54-56`). The list and the active index ride one component,
+`TabletData(List<ItemStack> stacks, int current)` (TabletData.java:14,18-21);
+`getCurrentSlot` defaults to 0 (:53-56) and `setCurrentSlot` guards the range
+and the support type (:58-70).
+
+`TabletItem.cycle(player, stack, next)` (TabletItem.java:83-100) is the rule
+this slice ports: step `+1` (or `-1` for previous) **modulo `NUM_SLOTS`**, so
+it wraps at both ends; skip every slot whose containing item is not an
+`ITabletSupport` (empty slots included); try at most `NUM_SLOTS + 1` steps
+(so a tablet whose only installed item is the current one lands back on it);
+on landing, `setCurrentSlot` and show `Switched item`; if nothing lands, do
+nothing. The keybind/command entry is `IItemCycler.cycle(player, stack,
+boolean next)` (IItemCycler.java:9-11), dispatched by RFToolsBase's
+`cycleDestination` command on the held item (CommandHandler.java:16,30-37).
+
+### Schema decision (recorded before coding)
+
+Upstream stores six containing *items* plus a current index; this port's
+slice-20 link stores scanner *cells* (deviation 24: the GUI install surface is
+a command over `custom_data`). The list therefore carries cells, in the same
+`rftoolsstorage` compound inside `minecraft:custom_data`:
+
+- `scanner` `[x, y, z]` — the **active** cell, unchanged from slice 20. It
+  stays the cell `tablet_link`'s old chain reads, so a 0.2.20 tablet keeps
+  working and every writer in this slice rewrites it as the active mirror.
+- `scanners` `[x1, y1, z1, x2, y2, z2, ...]` — the ordered link list (link
+  append order; a trailing incomplete triple is dropped on read).
+- `scanner_current` (int) — the active index into `scanners`, upstream's
+  `TabletData.current`.
+
+Invariants and precedence: whenever the list is non-empty,
+`scanner == scanners[scanner_current]`; the list is the authority when it is
+present and the index is in range, and a 0.2.20 tablet (only `scanner`) reads
+as a one-cell list whose first write (link or cycle) materialises
+`scanners`/`scanner_current`. Linking appends a new cell and makes it active
+(slice 20's behaviour), or makes an already-listed cell active without
+duplicating it. Cycling steps the index ±1 modulo the list length (upstream's
+wrap on its six slots, over this port's compact list, which has no empty
+slots to skip), and rewrites the `scanner` mirror. A stale **active** cell
+still refuses with no scan and no fallback (slice 20's rule): the cycle is
+how the player moves off it, and cycling is allowed while the active cell is
+stale because its command gates only the held tablet, not the stale cell.
+
+### The fix
+
+1. **The link list is a pure rule set** (`runtime::tablet_link_list`,
+   `tablet_list_append`, `tablet_cycle_index`, `tablet_active_link`,
+   `tablet_cycle_line`): the flat `scanners` array reads back as ordered
+   triples (a trailing incomplete triple is dropped); linking appends a new
+   cell and makes it active, or makes an already-listed cell active without
+   duplicating it; cycling steps the active index ±1 modulo the list length
+   (the wrap in `TabletItem.cycle`), with an out-of-range index normalised
+   first and an empty list landing nowhere; the active link is the list
+   entry at the current index, falling back to the legacy single `scanner`
+   cell only when the list or index cannot answer.
+2. **One patch writes all three keys** (`support::tablet_links_patch`, the
+   inverse of `support::tablet_state`): `scanner` (the active mirror),
+   `scanners` (the flat ordered list) and `scanner_current`. The link write
+   now appends through `tablet_list_append` starting from the effective
+   list (`tablet_cells`: the saved list, or a pre-list tablet's single cell
+   as a one-cell seed), so linking a second scanner keeps the first
+   cycable and a 0.2.20 tablet migrates on its first write. Its refusals and
+   answer line are slice 20's, unchanged.
+3. **The cycle command** (`/rftoolsstorage cycle`, `cycle prev` to go back;
+   `support::tablet_cycle_readout`): no block position and no `may_touch`
+   gate — upstream's held-item `cycleDestination` command. It refuses a
+   caller not holding the tablet (`hold a rftoolsstorage:tablet_scanner to
+   cycle it`) and a tablet with no linked scanner (`no linked scanner to
+   cycle`), writes the stepped index and mirror, and answers
+   `tablet cycled to <x> <y> <z> (<i>/<n>)`. Cycling is allowed while the
+   active cell is stale: the cycle gates only the held tablet, because
+   cycling is how the player moves off a stale active entry, which itself
+   still refuses with no scan and no fallback (slice 20's `tablet_target`,
+   now fed by `tablet_active_link`).
+4. **Resolution is otherwise unchanged**: `tablet_use` still resolves
+   through `tablet_target` — a live active link scans from far, only an
+   absent link (no list entry and no legacy cell) falls back to the nearest
+   scanner in reach, and slice 19's `scanner_open`/`target_open`
+   composition still gates the scanner and its cells.
+
+### Deviation this slice adds
+
+25. **The cycle walks linked scanner cells, not installed tablet items.**
+    Upstream's tablet carries up to six `ITabletSupport` containing items
+    (for a scanner, a `StorageControlModuleItem` carrying its cell) and
+    `cycle` steps over the occupied ones; the tablet GUI installs and picks
+    them. This port has no such GUI surface (slice 20, deviation 24), so the
+    list holds the cells the link command saved, in link order, with the
+    active index in `scanner_current` — upstream's `TabletData.current`
+    over this port's list. The observable cycle is the same: step ±1 with
+    wrap over the linked scanners, the next right click scanning the
+    cycled-to one. The scanner GUI's compact/cycle/visible-size controls and
+    the tablet's own list widget stay `not ported` (no list widget at this
+    pin), and the cycle's `[`/`]` keys stay a command, as every other GUI
+    control in this port (the pin has no client-to-server keybind path).
+
+### Red → green (unit rules)
+
+Six runtime rules and one glue shape were written first and stubbed to the
+pre-slice behaviour (an empty list parse, append keeping the old list, a
+cycle staying put, the legacy cell always winning, an empty cycle line, a
+single-cell patch) and the suite run **before** implementing them
+(`tabletcycle-11cd443/slice21-red.log`): `81 passed; 7 failed`,
+`TEST_EXIT:101`. Green: **87 passed** (81 − 1 replaced glue test + 6 runtime
++ 1 glue), `CLIPPY_EXIT:0`, `FMT_EXIT:0`.
+
+**Changelog (0.2.21).** New `/rftoolsstorage cycle` command (with
+`cycle prev` to go back): the held tablet's linked scanners are now a saved
+list in its `custom_data` (`scanners` plus the `scanner_current` index, with
+the slice-20 `scanner` cell kept as the active mirror), linking a second
+scanner keeps the first and makes the new one active, and cycling steps the
+active index with wrap at both ends so the next far right click scans the
+cycled-to scanner for one rfPerRequest; a stale active entry still refuses
+with no scan and no fallback, and a tablet with no link (or a held
+non-tablet) refuses the cycle.
+
+### In game (`ports/_shared/evidence/rftoolsstorage-e2e/`)
+
+| Leg | Log | Verdict |
+|---|---|---|
+| default, the launcher-built 0.2.21 package | `e2e-tabletcycle.log` | **PASS** + `EXIT:0` |
+| control (the same Nightly without the package) | `e2e-tabletcycle-control.log` | **FAIL** + `EXIT:1` |
+| `SELFTEST=tabletcycle` (also `TABLETCYCLE_SELFTEST=1`) | `e2e-tabletcycle-selftest.log` | **FAIL** + `EXIT:1` |
+
+The new legs link two scanners with distinct scans — the first restored at
+13 102 6 holding stone 64 at 5,000 FE, the second at 27 102 -7 on the
+platform's east side holding dirt 32 at 6,000 FE — refuse the cycle with no
+link (`no linked scanner to cycle`) and with stone held (`hold a
+rftoolsstorage:tablet_scanner to cycle it`), then from far (the position
+where slice 18's unlinked tablet refused) cycle and scan each position,
+parsed:
+
+```
+tabletcycle link first: rftoolsstorage:storage_scanner: tablet linked to 13 102 6
+tabletcycle link second: rftoolsstorage:storage_scanner: tablet linked to 27 102 -7
+tabletcycle cycle to first: rftoolsstorage:tablet_scanner: tablet cycled to 13 102 6 (1/2)
+tabletcycle first menu title: rftoolsstorage:storage_scanner: minecraft:stone 64 (4900/50000 FE)
+tabletcycle first menu rows: minecraft:stone x64
+tabletcycle first buffers: scanned -> 4900, other 6000 -> 6000
+tabletcycle cycle to second: rftoolsstorage:tablet_scanner: tablet cycled to 27 102 -7 (2/2)
+tabletcycle second menu title: rftoolsstorage:storage_scanner: minecraft:dirt 32 (5900/50000 FE)
+tabletcycle second menu rows: minecraft:dirt x32
+tabletcycle second buffers: scanned -> 5900, other 4900 -> 4900
+tabletcycle cycle wrap to first: rftoolsstorage:tablet_scanner: tablet cycled to 13 102 6 (1/2)
+tabletcycle wrap-first buffers: scanned -> 4800, other 5900 -> 5900
+tabletcycle cycle prev to second: rftoolsstorage:tablet_scanner: tablet cycled to 27 102 -7 (2/2)
+tabletcycle prev-second buffers: scanned -> 5800, other 4800 -> 4800
+```
+
+Measured wrap: upstream wraps (modulo the slot count), and so does this
+port — cycling past the second link lands on the first `(1/2)`, and
+`cycle prev` from the first wraps back to the second `(2/2)`. Every scan
+charges exactly its own scanner one `rfPerRequest` (100 FE) and leaves the
+other buffer untouched. The inverted selftest asserts the first cycled scan
+saw dirt 32 and charged nothing. All earlier phases, including slice 20's
+link legs in the same run, pass. The cycle rig's first run failed in the
+harness only (the stale leg's stone still in the cell, then a far fill in an
+unloaded chunk); both harness defects were fixed in `tools/e2e.sh` and the
+leg re-run — no product code changed between those runs and the green one.
+
+### Coverage (the families this slice changes)
+
+| Family | State |
+|---|---|
+| link list append order, dedup re-link, active-on-link | **tested (unit + in game)** — `tablet_list_append`/`tablet_link_list` tests; in game both link answers parsed and the far scans follow the list |
+| cycle next/prev with wrap; far scan switches first→second→first→second | **tested in game** — parsed titles/rows and both buffers at every position (block above); upstream wrap measured and matched |
+| cycle refusals (no linked scanner; held non-tablet) | **tested in game** — both parsed refusals in `e2e-tabletcycle.log` |
+| stale active entry refuses, no scan, no fallback to the next link | **tested (unit + in game, same run)** — `a_stale_active_list_entry_refuses_instead_of_falling_to_the_next_link`; slice 20's stale leg passes earlier in the same run. Cycling *off* a stale entry in game was not legged (the cycle command itself gates only the held tablet, unit-proved by construction) |
+| legacy single-cell (0.2.20) tablet: reads as its active link, migrates on first write | **tested (unit)** — `tablet_active_link` fallback and list seeding; the single-link far scan is re-proved in game by slice 20's leg in the same run, but no leg carried a component written by 0.2.20 itself |
+| list patch shape (active mirror + flat list + current index round-trip) | **tested (unit glue)** — `the_tablet_links_patch_writes_the_list_the_reader_reads_back` |
+| the scanner GUI's compact/cycle/visible-size controls and the tablet's own list widget | **not ported** — unchanged (no list widget at this pin); next slice below |
+| the `[` / `]` hotbar keys themselves | **not ported** — the cycle is a command (deviation 25; no client-to-server keybind path at this pin) |
+
+### Next slice
+
+The **scanner GUI list controls** (compact, cycle and visible-size — the
+families every slice since 5 has carried as `not ported` for want of a list
+widget): re-derive their upstream semantics from `GuiStorageScanner` first
+(does its cycle walk the list's selected row over the scan-box inventories?
+does compact merge the list's rows?), then carry whichever control is
+expressible as saved scanner state behind a command, in the slice 11–14
+pattern. The concrete assertion if the cycle is expressible: with two
+starred chests A and B, select A, cycle the row selection and read back B's
+cell parsed from the reply, then `export … current` with a stack in the
+in-slot lands only in B (its `Items[0]` parsed, the buffer down exactly one
+rfPerInsert, A untouched) — and cycling again wraps back to A. If the
+re-derivation shows a control is list-widget-only, record it
+`blocked(no list widget)` with citations instead of building a lookalike.
+The tablet's own GUI list stays `not ported` on the same gate.
+
 ## Verification
 
-Skills: superpowers/using-superpowers, writing-plans, test-driven-development, systematic-debugging, verification-before-completion; BeautifulRust/rust-best-practices
+Skills: superpowers/using-superpowers, writing-plans, test-driven-development, systematic-debugging, verification-before-completion; BeautifulRust/rust-best-practices, rust-port
 
 Full evidence in [`VALIDATION.md`](VALIDATION.md); the e2e logs are in
 `ports/_shared/evidence/rftoolsstorage-e2e/` (the game legs) and
 `ports/_shared/evidence/rftoolsstorage/` (the ladder, package and fits).
+
+**0.2.21 — the tablet hotbar cycle (2026-12-12, pin `11cd443`)**
+
+| Step | Command | Result |
+|---|---|---|
+| Red proof (rules) | `cargo test` with the six cycle rules stubbed to the pre-slice behaviour | **FAILED. 81 passed; 7 failed**, `TEST_EXIT:101` (`tabletcycle-11cd443/slice21-red.log`) |
+| Runtime + glue tests | `cargo test` (slot, remote) | **87 passed**, 0 failed (`slice21-test.log`, `sdk-test.log`) |
+| Lints | `cargo clippy --all-targets -- -D warnings` (slot, remote) | `CLIPPY_EXIT:0`, 0 warnings (`slice21-clippy.log`) |
+| Formatting | `rustfmt --edition 2024 --check src/{lib,support,runtime}.rs` | `FMT_EXIT:0` (`slice21-fmt.log`) |
+| SDK gate | `cargo horizon-mod check` (`BUILD_LOCAL=1`) | `TREE_CHECK_EXIT:0` — *"uses 599 items of the API … Made for 11cd443."* (`slice21-tree-check.log`) |
+| Package | `rm -f Cargo.lock && cargo horizon-mod build`, twice in one slot run | **135,098 B**, SHA-256 `9c1201d078efe593fe4fc0b79a5a7518a3e7d664ed184f6418182e7be9d38492`, **`cmp`-identical** (`slice21-build.log`); README and manifest edited before the build, gate says `package matches the tree` |
+| Package check | `cargo horizon-mod check rftoolsstorage.hmod` | `rftoolsstorage 0.2.21 (native-mod, format native-1/11cd443…/e59da90…, for 26.3)`, **135,098 bytes**, `9c1201d0…8492`, `FILE_CHECK_EXIT:0` (`slice21-build.log`) |
+| Entries | `unzip -l rftoolsstorage.hmod` | **71 files**, no `Cargo.lock` |
+| fits, the pin | `cargo horizon-mod fits … --build 11cd4438…38be` | `11cd443  made for`, `FITS_PIN_EXIT:0` |
+| fits, another build | `cargo horizon-mod fits … --build 0b14f8ac…ca4` | `FITS_OTHER_EXIT:1` — 7 items removed at that build; correctly refused |
+| launcher build | `BUILD_LOCAL=1 ports/tools/launcher-game.sh build rftoolsstorage` | `Compiling rftoolsstorage (1 of 1)`, tag `native-11cd443-f9f1b58d75ce`, `LAUNCHER_BUILD_EXIT:0` (`slice21-launcher-build.log`) |
+| in game | `build-slot.sh e2e … -- bash tools/e2e.sh` (`CONTROL_GAME=`, `BUILD_LOCAL=1`) | **PASS** + `EXIT:0` (`rftoolsstorage-e2e/e2e-tabletcycle.log`) — cycle refusals parsed, far scans switch stone 64 (4900) → dirt 32 (5900) → wrap stone (4800) → prev dirt (5800), other buffer untouched each time |
+| control | the same leg on the Nightly without the package | **FAIL** + `EXIT:1` (`{"error":"unknown item rftoolsstorage:storage_scanner"}`) |
+| selftest | `SELFTEST=tabletcycle` (asserts the first cycled scan saw dirt 32 and charged nothing) | **FAIL** + `EXIT:1` — *"the first cycled scan named '… minecraft:stone 64 (4900/50000 FE)' and charged 100 FE …"* |
+| e2e gate | `check-e2e-logs.py rftoolsstorage-e2e --strict` and `check-e2e-logs.py rftoolsstorage --strict` | `logs=72 ok=72` and `logs=8 ok=8`, both exit 0 |
+| slice gate | `check-slice.py rftoolsstorage --strict` | `ok rftoolsstorage: pin, ladder, both verdicts, notes`, exit 0 |
+| package gate | `verify-sdk-package.py rftoolsstorage` | `1/1 package(s) verified`, exit 0 (`package matches the tree`, `87 passed` via refreshed `sdk-test.log`, R9) |
+| recipe types | `check-recipe-types.py rftoolsstorage` | `rftoolsstorage: ok`, exit 0 |
+| skills gate | `check-skills.py --notes ports/rftoolsstorage --strict` | PASS |
 
 **0.2.20 — the tablet's linked-block readback (2026-12-12, pin `11cd443`)**
 

@@ -1745,6 +1745,79 @@ pub fn tablet_link_line(block: &str, at: [i32; 3]) -> String {
     format!("{block}: tablet linked to {} {} {}", at[0], at[1], at[2])
 }
 
+/// The ordered scanner cells saved as one flat int array
+/// (`[x1, y1, z1, x2, y2, z2, ...]`). A trailing incomplete triple is dropped:
+/// the list was written by the link command, so a remainder can only be a
+/// hand-edited component, and the complete cells before it still name links.
+#[must_use]
+pub fn tablet_link_list(values: &[i32]) -> Vec<[i32; 3]> {
+    values
+        .chunks_exact(3)
+        .map(|cell| [cell[0], cell[1], cell[2]])
+        .collect()
+}
+
+/// Append a newly linked cell to the tablet's list, or make an already-listed
+/// cell active again. Returns the list and the new active index: linking is
+/// the player's recorded choice, so the newly linked cell is the active one
+/// (slice 20's single-link behaviour), and it is never listed twice.
+#[must_use]
+pub fn tablet_list_append(cells: &[[i32; 3]], at: [i32; 3]) -> (Vec<[i32; 3]>, usize) {
+    if let Some(index) = cells.iter().position(|cell| *cell == at) {
+        return (cells.to_vec(), index);
+    }
+    let mut cells = cells.to_vec();
+    cells.push(at);
+    let index = cells.len() - 1;
+    (cells, index)
+}
+
+/// The index a cycle over `len` linked cells lands on from `current`: one
+/// step forward (or back), wrapping at both ends
+/// (`TabletItem.cycle`, RFToolsBase). An out-of-range `current` is normalised
+/// into the list first, an empty list has nowhere to land, and a one-cell
+/// list cycles onto itself — upstream's loop lands back on the only
+/// installed item the same way.
+#[must_use]
+pub fn tablet_cycle_index(len: usize, current: usize, next: bool) -> Option<usize> {
+    if len == 0 {
+        return None;
+    }
+    let current = current % len;
+    Some(if next {
+        (current + 1) % len
+    } else {
+        (current + len - 1) % len
+    })
+}
+
+/// The active linked cell: the list entry at `current` when the index is in
+/// range, else the legacy single `scanner` cell of a pre-list tablet, else
+/// no link. The list is the authority when present; the legacy cell is only
+/// the fallback a 0.2.20 tablet (which saved no list) still reads through.
+#[must_use]
+pub fn tablet_active_link(
+    cells: &[[i32; 3]],
+    current: usize,
+    legacy: Option<[i32; 3]>,
+) -> Option<[i32; 3]> {
+    cells.get(current).copied().or(legacy)
+}
+
+/// The answer a successful `/rftoolsstorage cycle` gives: the cell it
+/// switched the tablet to, and its one-based place in the list.
+#[must_use]
+pub fn tablet_cycle_line(block: &str, at: [i32; 3], current: usize, total: usize) -> String {
+    format!(
+        "{block}: tablet cycled to {} {} {} ({}/{})",
+        at[0],
+        at[1],
+        at[2],
+        current + 1,
+        total
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3662,6 +3735,125 @@ mod tests {
             tablet_link_line(STORAGE_SCANNER, [13, 102, -9]),
             "rftoolsstorage:storage_scanner: tablet linked to 13 102 -9",
             "the write answer names the linked cell's coordinates"
+        );
+    }
+
+    #[test]
+    fn a_tablet_link_list_reads_triples_in_link_order() {
+        assert_eq!(
+            tablet_link_list(&[13, 102, -9, 20, 102, 30]),
+            vec![[13, 102, -9], [20, 102, 30]],
+            "the flat array reads back as the linked cells in append order"
+        );
+        assert_eq!(
+            tablet_link_list(&[13, 102, -9, 20]),
+            vec![[13, 102, -9]],
+            "a trailing incomplete triple is dropped, the complete cells stay"
+        );
+        assert!(
+            tablet_link_list(&[]).is_empty(),
+            "no saved list is no cells"
+        );
+    }
+
+    #[test]
+    fn linking_a_second_scanner_appends_and_makes_it_active() {
+        let first = [13, 102, -9];
+        let second = [20, 102, 30];
+        assert_eq!(
+            tablet_list_append(&[first], second),
+            (vec![first, second], 1),
+            "a newly linked scanner is appended and becomes the active cell"
+        );
+        assert_eq!(
+            tablet_list_append(&[first, second], first),
+            (vec![first, second], 0),
+            "re-linking a listed scanner makes it active without a duplicate entry"
+        );
+        assert_eq!(
+            tablet_list_append(&[], first),
+            (vec![first], 0),
+            "the first link starts the list at that cell"
+        );
+    }
+
+    #[test]
+    fn cycling_wraps_both_ways_over_the_link_list() {
+        // TabletItem.cycle steps +/-1 modulo the slot count and wraps.
+        assert_eq!(tablet_cycle_index(2, 0, true), Some(1));
+        assert_eq!(
+            tablet_cycle_index(2, 1, true),
+            Some(0),
+            "cycling past the last link wraps to the first"
+        );
+        assert_eq!(
+            tablet_cycle_index(2, 0, false),
+            Some(1),
+            "cycling back from the first link wraps to the last"
+        );
+        assert_eq!(tablet_cycle_index(2, 1, false), Some(0));
+        assert_eq!(
+            tablet_cycle_index(1, 0, true),
+            Some(0),
+            "a one-link tablet cycles onto itself, as upstream lands back on its only item"
+        );
+        assert_eq!(
+            tablet_cycle_index(0, 0, true),
+            None,
+            "no linked scanner has nowhere to cycle to"
+        );
+        assert_eq!(
+            tablet_cycle_index(2, 7, true),
+            Some(0),
+            "an out-of-range current index is normalised into the list before stepping"
+        );
+    }
+
+    #[test]
+    fn the_active_link_is_the_current_list_entry_with_a_legacy_fallback() {
+        let first = [13, 102, -9];
+        let second = [20, 102, 30];
+        assert_eq!(
+            tablet_active_link(&[first, second], 1, Some(first)),
+            Some(second),
+            "the list entry at the current index is the active link"
+        );
+        assert_eq!(
+            tablet_active_link(&[first, second], 5, Some(first)),
+            Some(first),
+            "an out-of-range current index falls back to the legacy single cell"
+        );
+        assert_eq!(
+            tablet_active_link(&[], 0, Some(first)),
+            Some(first),
+            "a pre-list tablet's single saved cell is still its active link"
+        );
+        assert_eq!(tablet_active_link(&[], 0, None), None);
+    }
+
+    #[test]
+    fn a_stale_active_list_entry_refuses_instead_of_falling_to_the_next_link() {
+        let stale = [13, 102, -9];
+        let other = [20, 102, 30];
+        let active = tablet_active_link(&[stale, other], 0, None);
+        assert_eq!(
+            tablet_target(active, false, Some(other)),
+            Some(TabletTarget::Stale(stale)),
+            "a stale active entry refuses; the live next link is reached by cycling, not by fallback"
+        );
+        assert_eq!(
+            tablet_target(tablet_active_link(&[stale, other], 1, None), true, None),
+            Some(TabletTarget::Linked(other)),
+            "after cycling to the live entry the same tablet scans it from far"
+        );
+    }
+
+    #[test]
+    fn a_tablet_cycle_names_the_cell_it_switched_to() {
+        assert_eq!(
+            tablet_cycle_line("rftoolsstorage:tablet_scanner", [20, 102, 30], 1, 2),
+            "rftoolsstorage:tablet_scanner: tablet cycled to 20 102 30 (2/2)",
+            "the cycle answer names the new active cell and its place in the list"
         );
     }
 }

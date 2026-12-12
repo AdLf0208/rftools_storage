@@ -2,9 +2,10 @@
 
 Slice 1 (the `modular_storage` block with a tier-1 storage module).
 
-**Version 0.2.20 is the current SDK package (2026-12-12):** one flat `.hmod`, SDK
+**Version 0.2.21 is the current SDK package (2026-12-12):** one flat `.hmod`, SDK
 nightly `11cd4438f756aa5ed1fb90802dfde0cf7a9e38be`, mixins
-`e59da9094f0c2fdda6c627fe9eff22dec6a906f0`. **§0t is this slice's evidence (the
+`e59da9094f0c2fdda6c627fe9eff22dec6a906f0`. **§0u is this slice's evidence (the
+tablet hotbar cycle)**; **§0t is slice 20's evidence (the
 tablet's linked-block readback)**; **§0s is slice 19's evidence (the ownerless
 and target authorization fix, PR #1670)**; **§0r is the handheld
 tablet)**; **§0q is slice 17's evidence (the six saved
@@ -27,6 +28,46 @@ history. The 0.2.x `tools/e2e.sh` runs on a launcher-built game
 Every command below ran through `ports/tools/build-slot.sh` (a lease per step);
 in 0.1.0 compile steps forwarded to the second machine and game legs ran locally
 because the script uses `--offscreen`.
+
+## 0u. The tablet hotbar cycle — version 0.2.21 (2026-12-12, pin 11cd443)
+
+Slice 21 closes slice 20's next-slice gap (per-piece verdicts, upstream
+`IItemCycler.cycle` citations and the list schema decision in `notes.md`,
+"Slice 21"): the tablet's linked scanners become a saved list in its
+`custom_data` (`scanners` + `scanner_current`, with the slice-20 `scanner`
+cell kept as the active mirror), linking appends and activates, and
+`/rftoolsstorage cycle` (with `cycle prev`) steps the active index with
+wrap, so the next far right click scans the cycled-to scanner. Evidence
+under `ports/_shared/evidence/rftoolsstorage/tabletcycle-11cd443/` and
+`ports/_shared/evidence/rftoolsstorage-e2e/e2e-tabletcycle*.log`.
+
+| Step | Command | Result | Log |
+|---|---|---|---|
+| red proof (rules) | `cargo test` with the six cycle rules stubbed to the pre-slice behaviour | **FAILED. 81 passed; 7 failed**, `TEST_EXIT:101` | `slice21-red.log` |
+| tests | `cargo test` (slot, remote) | **87 passed**, 0 failed (81 − 1 replaced glue test + 6 runtime + 1 glue) | `slice21-test.log` |
+| lints | `cargo clippy --all-targets -- -D warnings` (slot, remote) | `CLIPPY_EXIT:0`, 0 warnings | `slice21-clippy.log` |
+| format | `rustfmt --edition 2024 --check src/{lib,support,runtime}.rs` | `FMT_EXIT:0` | `slice21-fmt.log` |
+| SDK gate | `cargo horizon-mod check` (`BUILD_LOCAL=1`, local SDK base) | **TREE_CHECK_EXIT:0** — *"…uses 599 items of the API … Made for 11cd443."* | `slice21-tree-check.log` |
+| package | `rm -f Cargo.lock && cargo horizon-mod build`, twice in one slot run | **135,098 B**, SHA-256 `9c1201d078efe593fe4fc0b79a5a7518a3e7d664ed184f6418182e7be9d38492`, **`cmp`-identical**; README and manifest edited before the build | `slice21-build.log` |
+| package check | `cargo horizon-mod check rftoolsstorage.hmod` | `rftoolsstorage 0.2.21 (native-mod, format native-1/11cd443…/e59da90…, for 26.3)`, **135,098 bytes**, `9c1201d0…8492`, `FILE_CHECK_EXIT:0` | `slice21-build.log` |
+| entries | `unzip -l rftoolsstorage.hmod` | **71 files**, no `Cargo.lock` | `slice21-build.log` |
+| fits, the pin | `cargo horizon-mod fits … --build 11cd4438…38be` | `11cd443  made for`, `FITS_PIN_EXIT:0` | `slice21-build.log` |
+| fits, another build | `cargo horizon-mod fits … --build 0b14f8ac…ca4` | **FITS_OTHER_EXIT:1** — 7 items removed at that build; correctly refused | `slice21-build.log` |
+| launcher build | `BUILD_LOCAL=1 ports/tools/launcher-game.sh build rftoolsstorage` | `Compiling rftoolsstorage (1 of 1)`, tag `native-11cd443-f9f1b58d75ce`, `LAUNCHER_BUILD_EXIT:0` | `slice21-launcher-build.log` |
+| in game | `build-slot.sh e2e … -- bash tools/e2e.sh` (`CONTROL_GAME=`, `BUILD_LOCAL=1`: the script names the campaign-root absolute path) | **PASS** + `EXIT:0` — cycle refusals parsed, far scans switch stone 64 (4900) → dirt 32 (5900) → wrap (4800) → prev (5800), other buffer untouched | `rftoolsstorage-e2e/e2e-tabletcycle.log` |
+| control | the same leg on the Nightly without the package | **FAIL** + `EXIT:1` (`{"error":"unknown item rftoolsstorage:storage_scanner"}`) | `rftoolsstorage-e2e/e2e-tabletcycle-control.log` |
+| selftest | `SELFTEST=tabletcycle` (asserts the first cycled scan saw dirt 32 and charged nothing) | **FAIL** + `EXIT:1` — *"the first cycled scan named '… minecraft:stone 64 (4900/50000 FE)' and charged 100 FE …"* | `rftoolsstorage-e2e/e2e-tabletcycle-selftest.log` |
+| e2e gate | `check-e2e-logs.py rftoolsstorage-e2e --strict`; `check-e2e-logs.py rftoolsstorage --strict` | `logs=72 ok=72` and `logs=8 ok=8`, both exit 0 | — |
+| slice gate | `check-slice.py rftoolsstorage --strict` | `ok rftoolsstorage: pin, ladder, both verdicts, notes`, exit 0 | — |
+| package gate | `verify-sdk-package.py rftoolsstorage` | `1/1 package(s) verified`, exit 0 (`package matches the tree`, `87 passed` via refreshed `sdk-test.log`, R9) | — |
+| recipe types | `check-recipe-types.py rftoolsstorage` | `rftoolsstorage: ok`, exit 0 | — |
+| skills gate | `check-skills.py --notes ports/rftoolsstorage --strict` | PASS, exit 0 | — |
+
+Scoped `BUILD_LOCAL=1` steps: `cargo horizon-mod check/build/fits` (the SDK
+base is a local absolute path the remote runner cannot use), the launcher
+build, and the e2e legs (`tools/e2e.sh` names `/home/adlf/Desktop/...`).
+Unit tests and clippy ran forwarded to the remote slot with `BUILD_LOCAL`
+unset.
 
 ## 0t. The tablet's linked-block readback — version 0.2.20 (2026-12-11, pin 11cd443)
 

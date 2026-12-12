@@ -55,7 +55,8 @@ use crate::runtime::{
     request_out_slot_line, request_price, restored_count, routable_line, routing_target,
     saved_recipes_line, scan_line, scan_positions, scanner_open, scanner_radius, search_name,
     search_namespace, select_recipe, selection_line, slot_accepts, sort_found, spend_power, star,
-    store_recipe, stored_recipe_line, tablet_link_line, tablet_linked_pos, tablet_rows,
+    store_recipe, stored_recipe_line, tablet_active_link, tablet_cycle_index, tablet_cycle_line,
+    tablet_link_line, tablet_link_list, tablet_linked_pos, tablet_list_append, tablet_rows,
     tablet_stale_line, tablet_target, target_open,
 };
 
@@ -582,39 +583,95 @@ fn tablet_use(host: HostSide<'_>, event: &mut UseItemEvent<'_>) -> Option<Intera
     Some(InteractionResult::Success)
 }
 
-/// The scanner position linked into the tablet's own `minecraft:custom_data`
-/// component (`rftoolsstorage.scanner = [x, y, z]`), when the stack carries one.
-fn tablet_link(stack: &ItemStack) -> Option<[i32; 3]> {
-    let components = stack.components()?;
-    let custom = field(Some(components.as_nbt()), KEY_CUSTOM_DATA)?;
+/// The tablet's saved link state from its `minecraft:custom_data`
+/// (`rftoolsstorage` compound): the ordered `scanners` list, the
+/// `scanner_current` index and the legacy single `scanner` cell of a
+/// pre-list (0.2.20) tablet. A stack carrying none of them reads as empty.
+fn tablet_state(stack: &ItemStack) -> (Vec<[i32; 3]>, usize, Option<[i32; 3]>) {
+    let Some(components) = stack.components() else {
+        return (Vec::new(), 0, None);
+    };
+    let Some(custom) = field(Some(components.as_nbt()), KEY_CUSTOM_DATA) else {
+        return (Vec::new(), 0, None);
+    };
     let Tag::Compound(custom) = custom else {
-        return None;
+        return (Vec::new(), 0, None);
     };
-    let rfs = field(Some(custom), "rftoolsstorage")?;
+    let Some(rfs) = field(Some(custom), "rftoolsstorage") else {
+        return (Vec::new(), 0, None);
+    };
     let Tag::Compound(rfs) = rfs else {
-        return None;
+        return (Vec::new(), 0, None);
     };
-    let Tag::IntArray(xyz) = field(Some(rfs), "scanner")? else {
-        return None;
+    let legacy = match field(Some(rfs), "scanner") {
+        Some(Tag::IntArray(xyz)) => tablet_linked_pos(xyz),
+        _ => None,
     };
-    tablet_linked_pos(xyz)
+    let cells = match field(Some(rfs), "scanners") {
+        Some(Tag::IntArray(flat)) => tablet_link_list(flat),
+        _ => Vec::new(),
+    };
+    let current = match field(Some(rfs), "scanner_current") {
+        Some(Tag::Int(index)) => usize::try_from(*index).unwrap_or(0),
+        _ => 0,
+    };
+    (cells, current, legacy)
 }
 
-/// The component patch that links a held tablet to the scanner at `at`: the
-/// inverse of [`tablet_link`], written onto the held `tablet_scanner` stack by
-/// `/rftoolsstorage tablet <pos>`.
-fn tablet_link_patch(at: [i32; 3]) -> Compound {
+/// The effective link list a write starts from: the saved list when present,
+/// else a pre-list tablet's single legacy cell as a one-cell list (its first
+/// write materialises `scanners`/`scanner_current`), else empty.
+fn tablet_cells(stack: &ItemStack) -> Vec<[i32; 3]> {
+    let (cells, _, legacy) = tablet_state(stack);
+    if cells.is_empty() {
+        legacy.into_iter().collect()
+    } else {
+        cells
+    }
+}
+
+/// The scanner position linked into the tablet's own `minecraft:custom_data`
+/// component and currently active, when the stack carries one: the list
+/// entry at `scanner_current`, with the legacy `rftoolsstorage.scanner`
+/// cell as the fallback a 0.2.20 tablet still reads through
+/// (`runtime::tablet_active_link`).
+fn tablet_link(stack: &ItemStack) -> Option<[i32; 3]> {
+    let (cells, current, legacy) = tablet_state(stack);
+    tablet_active_link(&cells, current, legacy)
+}
+
+/// The component patch that saves a tablet's whole link list (slice 21): the
+/// active `scanner` cell (the slice-20 mirror a single-cell reader still
+/// understands), the ordered `scanners` list and the `scanner_current`
+/// index — written by the link write and by a cycle alike, so the three keys
+/// can never disagree about which scanner is active. The inverse of
+/// [`tablet_state`]; an empty list or an out-of-range index writes nothing.
+fn tablet_links_patch(cells: &[[i32; 3]], current: usize) -> Compound {
+    let Some(at) = cells.get(current).copied() else {
+        return Compound::new();
+    };
+    let flat: Vec<i32> = cells.iter().flatten().copied().collect();
     let custom = Tag::compound([(
         "rftoolsstorage",
-        Tag::compound([("scanner", Tag::IntArray(at.to_vec()))]),
+        Tag::compound([
+            ("scanner", Tag::IntArray(at.to_vec())),
+            ("scanners", Tag::IntArray(flat)),
+            (
+                "scanner_current",
+                Tag::Int(i32::try_from(current).unwrap_or(i32::MAX)),
+            ),
+        ]),
     )]);
     Compound::from_iter([(KEY_CUSTOM_DATA.into(), custom)])
 }
 
 /// `/rftoolsstorage tablet <pos>`: link the caller's held `tablet_scanner` to
 /// the scanner at `pos`, writing the cell into its `minecraft:custom_data`
-/// (the shape [`tablet_link`] reads back on the next right click). The
-/// dispatcher's `may_touch` gate at `pos` has already run — for a scanner
+/// (the shape [`tablet_link`] reads back on the next right click). The cell
+/// joins the tablet's link list and becomes its active scanner
+/// (`runtime::tablet_list_append`); a pre-list tablet's single saved cell
+/// seeds the list, so linking a second scanner keeps the first cycable.
+/// The dispatcher's `may_touch` gate at `pos` has already run — for a scanner
 /// that is the owner/operator rule — and a cell that is not a scanner is
 /// refused here, so a link can only go stale by the scanner leaving its cell
 /// afterwards. Holding anything but the tablet refuses without writing.
@@ -638,7 +695,8 @@ fn tablet_link_readout(host: &mut dyn ServerHost, source: &CommandSource, pos: [
         return format!("{block}: the tablet could not be linked");
     };
     let mut linked = held.clone();
-    let patch = tablet_link_patch(pos);
+    let (cells, current) = tablet_list_append(&tablet_cells(&held), pos);
+    let patch = tablet_links_patch(&cells, current);
     if linked.apply_components(&patch).is_err()
         || player
             .set_inventory_slot(host, u32::try_from(slot).unwrap_or(u32::MAX), Some(linked))
@@ -647,6 +705,52 @@ fn tablet_link_readout(host: &mut dyn ServerHost, source: &CommandSource, pos: [
         return format!("{block}: the tablet could not be linked");
     }
     tablet_link_line(&block, pos)
+}
+
+/// `/rftoolsstorage cycle [prev]`: upstream's `IItemCycler.cycle` over the
+/// held tablet's saved link list — step the active index forward (or back
+/// with `prev`), wrapping at both ends (`runtime::tablet_cycle_index`), and
+/// rewrite the list with the new active cell mirrored into `scanner`, so the
+/// next right click scans that scanner. A tablet with no linked scanner
+/// refuses without writing, as does any caller not holding the tablet. The
+/// cycle gates only the held tablet, never the active cell: cycling is how a
+/// player moves off a stale link, whose refusal stays slice 20's.
+fn tablet_cycle_readout(host: &mut dyn ServerHost, source: &CommandSource, next: bool) -> String {
+    let refusal = format!("{TABLET}: hold a {TABLET} to cycle it");
+    let CommandSource::Player { player, .. } = source else {
+        return refusal;
+    };
+    let player = *player;
+    let Some(held) = held_stack(&*host, player) else {
+        return refusal;
+    };
+    if held.item().id(&*host) != TABLET {
+        return refusal;
+    }
+    let cells = tablet_cells(&held);
+    if cells.is_empty() {
+        return format!("{TABLET}: no linked scanner to cycle");
+    }
+    let (_, current, _) = tablet_state(&held);
+    let Some(new_current) = tablet_cycle_index(cells.len(), current, next) else {
+        return format!("{TABLET}: no linked scanner to cycle");
+    };
+    let Some(at) = cells.get(new_current).copied() else {
+        return format!("{TABLET}: no linked scanner to cycle");
+    };
+    let Some(slot) = player.selected_slot(host) else {
+        return format!("{TABLET}: the tablet could not be cycled");
+    };
+    let mut cycled = held.clone();
+    let patch = tablet_links_patch(&cells, new_current);
+    if cycled.apply_components(&patch).is_err()
+        || player
+            .set_inventory_slot(host, u32::try_from(slot).unwrap_or(u32::MAX), Some(cycled))
+            .is_err()
+    {
+        return format!("{TABLET}: the tablet could not be cycled");
+    }
+    tablet_cycle_line(TABLET, at, new_current, cells.len())
 }
 
 /// The nearest scanner within the reach rule that the caller may drive. The
@@ -3624,6 +3728,12 @@ pub(crate) fn on_register_commands(event: &mut RegisterCommandsEvent<'_>) {
     event
         .commands
         .push(Command::new("rftoolsstorage tablet <pos:block_pos>"));
+    // The tablet hotbar cycle (`IItemCycler.cycle`): no block position — it
+    // walks the held tablet's own link list, upstream's held-item command.
+    event.commands.push(Command::new("rftoolsstorage cycle"));
+    event
+        .commands
+        .push(Command::new("rftoolsstorage cycle prev"));
 }
 
 /// The `/rftoolsstorage` commands' bodies (`run_mod_command`).
@@ -3640,6 +3750,15 @@ pub(crate) fn on_run_mod_command(
     let Some(sub) = event.command.literals.get(1).cloned() else {
         return Flow::Continue;
     };
+    // The cycle walks the held tablet's link list, so it takes no block
+    // position and no `may_touch` gate: it is handled before the `<pos>`
+    // requirement every other subcommand shares.
+    if sub == "cycle" {
+        let next = !event.command.literals.iter().any(|word| word == "prev");
+        let line = tablet_cycle_readout(host, event.source, next);
+        feedback(host, &line);
+        return Flow::Cancel;
+    }
     let Some(CommandArgumentValue::BlockPos(pos)) = event.command.argument("pos") else {
         feedback(
             host,
@@ -4072,26 +4191,40 @@ mod tests {
     }
 
     #[test]
-    fn the_tablet_link_patch_writes_the_custom_data_the_reader_reads() {
-        // The write side of the link `/rftoolsstorage tablet <pos>` stores on
-        // the held tablet: `minecraft:custom_data` → `rftoolsstorage` →
-        // `scanner = [x, y, z]`, exactly the chain `tablet_link` reads back
-        // through `tablet_linked_pos`.
-        let at = [13, 102, -9];
-        let patch = tablet_link_patch(at);
+    fn the_tablet_links_patch_writes_the_list_the_reader_reads_back() {
+        // The list patch: `scanner` mirrors the active cell, `scanners` is
+        // the flat ordered list and `scanner_current` its index, exactly the
+        // chain `tablet_state` reads back through the runtime rules.
+        let cells = [[13, 102, -9], [20, 102, 30]];
+        let patch = tablet_links_patch(&cells, 1);
         let Some(Tag::Compound(custom)) = field(Some(&patch), KEY_CUSTOM_DATA) else {
             panic!("the patch carries no {KEY_CUSTOM_DATA}");
         };
         let Some(Tag::Compound(rfs)) = field(Some(custom), "rftoolsstorage") else {
             panic!("the custom data carries no rftoolsstorage compound");
         };
-        let Some(Tag::IntArray(xyz)) = field(Some(rfs), "scanner") else {
-            panic!("the link carries no scanner int array");
+        let Some(Tag::IntArray(flat)) = field(Some(rfs), "scanners") else {
+            panic!("the links carry no scanners int array");
         };
         assert_eq!(
-            tablet_linked_pos(xyz),
-            Some(at),
-            "the written link reads back as the linked cell"
+            crate::runtime::tablet_link_list(flat),
+            cells.to_vec(),
+            "the written list reads back in link order"
+        );
+        let Some(Tag::Int(current)) = field(Some(rfs), "scanner_current") else {
+            panic!("the links carry no scanner_current int");
+        };
+        let Some(Tag::IntArray(active)) = field(Some(rfs), "scanner") else {
+            panic!("the links carry no scanner int array");
+        };
+        assert_eq!(
+            crate::runtime::tablet_active_link(
+                &crate::runtime::tablet_link_list(flat),
+                usize::try_from(*current).unwrap_or(usize::MAX),
+                crate::runtime::tablet_linked_pos(active),
+            ),
+            Some([20, 102, 30]),
+            "the written mirror and index read back as the second linked cell"
         );
     }
 

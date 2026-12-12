@@ -1,11 +1,11 @@
-# Package receipt — rftoolsstorage 0.2.20
+# Package receipt — rftoolsstorage 0.2.21
 
 | field | value |
 |---|---|
-| version | `0.2.20` |
+| version | `0.2.21` |
 | file | `rftoolsstorage.hmod` |
-| bytes | 131,532 |
-| sha256 | `106ad5bff9588967fc97208fe0de8253a91bf82ef7e9fb4ad8c1845037ad1d14` |
+| bytes | 135,098 |
+| sha256 | `9c1201d078efe593fe4fc0b79a5a7518a3e7d664ed184f6418182e7be9d38492` |
 | source | this tag — the tree here is the source that produced the archive |
 | game | 26.3 |
 | horizon | `11cd4438f756aa5ed1fb90802dfde0cf7a9e38be` |

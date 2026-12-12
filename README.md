@@ -77,7 +77,11 @@ the scanner cell, the FE left and the reply. With no scanner in reach the tablet
 refuses instead of opening an empty screen. `/rftoolsstorage tablet <x> <y> <z>`
 links the held tablet to that scanner, so a right click scans the linked cell
 even from far away; a link whose scanner has gone refuses instead of falling
-back to another scanner. Menu-slot clicks (request/give for a
+back to another scanner. Linking a second scanner keeps the first in the
+tablet's saved link list (`rftoolsstorage.scanners` plus the active index),
+and `/rftoolsstorage cycle` (the jar's `IItemCycler` hotbar cycle, `cycle prev`
+to go back) walks that list wrapping at both ends, so the next right click
+scans the cycled-to scanner. Menu-slot clicks (request/give for a
 row) are not wired — the headless harness cannot click slots and the commands
 already carry those paths.
 
@@ -125,6 +129,8 @@ locked. The visual ghost panel itself is not ported — the pin has no ghost slo
 | `/rftoolsstorage recipes <x> <y> <z>` | the side panel's six saved recipe slots and what each makes |
 | `/rftoolsstorage save <x> <y> <z> <slot 1..6>` | stores the current pattern over that slot (the jar's `Store` button); locked storage only |
 | `/rftoolsstorage load <x> <y> <z> <slot 1..6>` | copies a saved recipe's nine cells back into the live pattern (double-clicking a list row); an empty slot refuses |
+| `/rftoolsstorage tablet <x> <y> <z>` | links the held tablet to that scanner (appended to its link list and made active) |
+| `/rftoolsstorage cycle [prev]` | the tablet hotbar cycle: walks the held tablet's linked scanners forward (`prev` back), wrapping at both ends |
 
 They need an operator or a player within 8 blocks of the block — except a
 **scanner**, which belongs to the player who placed it (an operator may always
