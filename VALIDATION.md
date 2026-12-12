@@ -2,9 +2,10 @@
 
 Slice 1 (the `modular_storage` block with a tier-1 storage module).
 
-**Version 0.2.26 is the current SDK package (2026-12-12):** one flat `.hmod`, SDK
+**Version 0.2.27 is the current SDK package (2026-12-12):** one flat `.hmod`, SDK
 nightly `11cd4438f756aa5ed1fb90802dfde0cf7a9e38be`, mixins
-`e59da9094f0c2fdda6c627fe9eff22dec6a906f0`. **§0zb is slice 28's evidence (the
+`e59da9094f0c2fdda6c627fe9eff22dec6a906f0`. **§0zc is slice 29's evidence (the
+tablet's storage list)**; **§0zb is slice 28's evidence (the
 tablet's screen clicks)**; **§0za is slice 27's evidence (the
 Tag scan sort)**; **§0z is slice 26's evidence (the
 dump module)**; **§0y is slice 25's evidence (the
@@ -36,6 +37,46 @@ history. The 0.2.x `tools/e2e.sh` runs on a launcher-built game
 Every command below ran through `ports/tools/build-slot.sh` (a lease per step);
 in 0.1.0 compile steps forwarded to the second machine and game legs ran locally
 because the script uses `--offscreen`.
+
+## 0zc. The tablet's storage list — version 0.2.27 (2026-12-12, pin 11cd443)
+
+Slice 29 closes slice 28's next-slice gap (derivation first, deviation 33
+and traps in `notes.md`, "Slice 29"): the tablet menu's second row is
+`GuiStorageScanner`'s left `WidgetList` over slice 18's menu — slot 309 the
+"All routable" sentinel, then one slot a shown inventory with its block
+stack. A list click selects the row (`getInventoryForBlock`: that row's
+contents, free) and refreshes the item rows; an item click then pulls from
+the selected inventory alone, an unstarred one included. The widget's
+labels/star choice/scroll stay `blocked(no list widget)` and its
+double-click `blocked(no double-click signal)` per part.
+
+| Step | Command | Result | Log |
+|---|---|---|---|
+| derivation | upstream `GuiStorageScanner`/`StorageScannerTileEntity`/`PacketGetInventoryInfo`/`PacketReturnInventoryInfo` at `fc1b18a7`, pin surface (widget counts 0 in `surface.json`, `open_menu`/`menu_set_items`/`menu_clicked`, `inventory_input.rs` double-click gate) | per-part verdicts cited; rows/select/scoped pull carried, widget remainder and double-click `blocked(...)`; clone deleted after recording | `tabletlist-11cd443/verify-first.log` |
+| red proof (rules) | `cargo test` with `tablet_list_click`/`tablet_list_row` stubbed to `None` | **FAILED. 106 passed; 2 failed**, `TEST_EXIT:101` | `tabletlist-11cd443/slice29-red.log` |
+| tests | `cargo test` (slot, remote forwarded, `BUILD_LOCAL` unset) | **108 passed**, 0 failed, `TEST_EXIT:0`; `sdk-test.log` refreshed | `tabletlist-11cd443/slice29-test.log` |
+| lints | `cargo clippy --all-targets -- -D warnings` (slot, remote forwarded) | `CLIPPY_EXIT:0`, 0 warnings | `tabletlist-11cd443/slice29-clippy.log` |
+| format | `rustfmt --edition 2024 --check src/{lib,support,runtime}.rs` (local pass) | `FMT_EXIT:0` | — |
+| SDK gate | `cargo horizon-mod check` (`BUILD_LOCAL=1`, local) | `TREE_CHECK_EXIT:0` | `tabletlist-11cd443/slice29-build.log` |
+| package | `rm -f Cargo.lock && cargo horizon-mod build`, twice in one slot run (`BUILD_LOCAL=1`, local) | **161,365 B**, SHA-256 `c93c0ba68259190c6e5263d71affc3600ff7170fae1a7dad67b8f95d180f0ab3`, **`cmp`-identical** | `tabletlist-11cd443/slice29-build.log` |
+| package check | `cargo horizon-mod check rftoolsstorage.hmod` | `rftoolsstorage 0.2.27 (native-mod, format native-1/11cd443…/e59da90…, for 26.3)`, **161,365 bytes**, `FILE_CHECK_EXIT:0` | `tabletlist-11cd443/slice29-build.log` |
+| entries | `unzip -l rftoolsstorage.hmod` | **76 files**, no `Cargo.lock` | `tabletlist-11cd443/slice29-build.log` |
+| fits, the pin | `cargo horizon-mod fits … --build 11cd4438f756aa5ed1fb90802dfde0cf7a9e38be` | `11cd443  made for`, `FITS_PIN_EXIT:0` | `tabletlist-11cd443/slice29-build.log` |
+| fits, another build | `cargo horizon-mod fits … --build 0b14f8acfd97fa2c750e42795249dcc981178ca4` | `FITS_OTHER_EXIT:1` — correctly refused | `tabletlist-11cd443/slice29-build.log` |
+| launcher build | `BUILD_LOCAL=1 ports/tools/launcher-game.sh build rftoolsstorage` | exit 0 (`native-11cd443-89819da69571`, 0.2.27 package) | `tabletlist-11cd443/slice29-launcher-build.log` |
+| in game | `build-slot.sh e2e … -- bash tools/e2e.sh` (`CONTROL_GAME=`, `BUILD_LOCAL=1`) | **PASS** + `EXIT:0` — far tablet: list rows parsed exact (309:nether_star, 310:chest, 311:barrel); sentinel click `contents all: minecraft:stone 64` free (4900 unchanged, no dirt); barrel click `contents 11 102 6: minecraft:dirt 32` free with item rows refreshed to dirt x32; two rapid clicks stay selects (menu open, 4900); scoped pull `pulled 32 minecraft:dirt (4800/50000 FE)`, barrel 0, chest 64, second scanner 5800 throughout; every earlier phase green in the same run | `rftoolsstorage-e2e/e2e-tabletlist.log` |
+| control | the same leg on the Nightly without the package | **FAIL** + `EXIT:1` (`{"error":"unknown item rftoolsstorage:storage_scanner"}`) | `rftoolsstorage-e2e/e2e-tabletlist-control.log` |
+| selftest | `SELFTEST=tabletlist` (asserts the barrel row listed the chest's stone) | **FAIL** + `EXIT:1` — *"the barrel row answered '… contents 11 102 6: minecraft:dirt 32' at buffer 4900 (no FE moved), so this inverted assertion fails as it must"* | `rftoolsstorage-e2e/e2e-tabletlist-selftest.log` |
+| e2e gate | `check-e2e-logs.py rftoolsstorage-e2e --strict`; `check-e2e-logs.py rftoolsstorage --strict` | `logs=96 ok=96` and `logs=14 ok=14`, both exit 0 | — |
+| slice gate | `check-slice.py rftoolsstorage --strict` | `ok rftoolsstorage: pin, ladder, both verdicts, notes`, exit 0 | — |
+| package gate | `verify-sdk-package.py rftoolsstorage` | `1/1 package(s) verified`, exit 0 (`package matches the tree`, `108 passed` via refreshed `sdk-test.log`, R9) | — |
+| recipe types | `check-recipe-types.py rftoolsstorage` | `rftoolsstorage: ok`, exit 0 | — |
+| skills gate | `check-skills.py --notes ports/rftoolsstorage --strict` | PASS, exit 0 | — |
+
+Scoped `BUILD_LOCAL=1` steps: `cargo horizon-mod check/build/fits`, the
+launcher build, and the e2e legs. Unit tests and clippy ran forwarded to
+the remote slot with `BUILD_LOCAL` unset (2026-12-12 ruling); fmt is the
+local `rustfmt` pass on the three sources.
 
 ## 0zb. The tablet's screen clicks — version 0.2.26 (2026-12-12, pin 11cd443)
 

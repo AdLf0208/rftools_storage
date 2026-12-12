@@ -90,9 +90,14 @@ back to another scanner. Linking a second scanner keeps the first in the
 tablet's saved link list (`rftoolsstorage.scanners` plus the active index),
 and `/rftoolsstorage cycle` (the jar's `IItemCycler` hotbar cycle, `cycle prev`
 to go back) walks that list wrapping at both ends, so the next right click
-scans the cycled-to scanner. Menu-slot clicks (request/give for a
-row) are not wired — the headless harness cannot click slots and the commands
-already carry those paths.
+scans the cycled-to scanner. Clicking an item row pulls from the scanner
+(a plain click a whole stack at the full price, a shift-click one item at a
+tenth). Below the item rows, the menu's second row is the scanner GUI's
+storage list: a star slot for All routable and one slot a shown inventory
+(its block stack, first eight in walk order); clicking a list slot lists
+that row's contents for free (the sentinel lists only the starred
+inventories) and shows them in the item rows, and an item-row click then
+pulls from the selected inventory alone instead of the starred walk.
 
 **The storage's crafting grid.** The jar's side panel (`CraftingGridInventory`,
 `GuiCraftingGrid`) is a nine-cell recipe **memory** — its ghost cells hold items and

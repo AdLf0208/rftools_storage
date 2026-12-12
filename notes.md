@@ -13,7 +13,7 @@ differences, are in [`FINDINGS.md`](FINDINGS.md).
 publishing (ARCHITECTURE.md §8); the port carries the upstream MIT notice in
 [`LICENSE`](LICENSE) and its provenance in [`LICENSE-NOTICE.md`](LICENSE-NOTICE.md).
 
-**Format: the SDK package (2026-11-18), version 0.2.26.** One flat `.hmod` —
+**Format: the SDK package (2026-11-18), version 0.2.27.** One flat `.hmod` —
 `horizon-mod.toml` + `Cargo.toml` + `src/` + `assets/` + `data/` — built by the
 launcher against SDK nightly **`11cd4438f756aa5ed1fb90802dfde0cf7a9e38be`** with
 horizon-mixins **`e59da9094f0c2fdda6c627fe9eff22dec6a906f0`** (see
@@ -44,7 +44,8 @@ horizon-mixins **`e59da9094f0c2fdda6c627fe9eff22dec6a906f0`** (see
 [`## Slice 25`](#slice-25--the-storage-tiers-2--4-and-the-remote-module-re-derived-no-version-change),
 [`## Slice 26`](#slice-26--the-dump-module-version-0224),
 [`## Slice 27`](#slice-27--the-tag-scan-sort-version-0225),
-[`## Slice 28`](#slice-28--the-tablets-screen-clicks-version-0226)).
+[`## Slice 28`](#slice-28--the-tablets-screen-clicks-version-0226),
+[`## Slice 29`](#slice-29--the-tablets-storage-list-version-0227)).
 The retired `.hnmod` container pinned Horizon `1d63e0a5…` / mixins `5a64af93…`;
 `src/runtime.rs` was byte-identical to the retired
 `mixins/rftoolsstorage/runtime.rs` until the 2026-11-18 review fixes gave it the
@@ -4870,6 +4871,21 @@ list in the held tablet's `custom_data`.
     pull itself walks only the starred inventories, as upstream's
     "All routable" row does.
 
+33. **The tablet's storage list is slots, not a widget** (slice 29). The
+    menu's second row shows the sentinel as a `minecraft:nether_star`
+    stack (upstream's row is a star `ImageLabel` with no stack at all)
+    and each shown inventory as its block's item stack (upstream's
+    `BlockRender.renderItem(c.block())`), capped at eight inventories
+    because the pin's chest menu cannot scroll and has no row labels,
+    no per-row star choice and no display names — `blocked(no list
+    widget)` for those parts. The selection is transient per menu
+    window, as upstream's `lastSelectedInventory` is per screen. One
+    consequence: with the sentinel selected, the item rows a pull
+    refreshes to are now the starred aggregate (upstream's contents for
+    the sentinel row), where slice 28's refresh recounted the whole
+    box; the slice-28 rig's chest was starred, so its readings are
+    unchanged.
+
 **Changelog (0.2.26).** The tablet's screen now answers its rows: far
 from a linked scanner, clicking a row in the tablet menu pulls a whole
 stack for one `rfPerRequest` (a shift-click pulls one item for a
@@ -4977,6 +4993,195 @@ XNet stays out; the `modular_storage` recipe stays
 `blocked(rftoolsbase:machine_frame)` until the rftoolsbase port is
 re-cut at `11cd443` (its package still pins the retired `0a875da`).
 
+## Slice 29 — the tablet's storage list (version 0.2.27)
+
+This slice closes slice 28's `### Next slice`: *"The **tablet's
+storage-list half** — the left `WidgetList` of upstream's remote screen
+(the "All routable" sentinel row and one row per found inventory:
+`select` → that inventory's contents, double-click →
+highlight-and-close), the one tablet surface slice 28's derivation
+left `blocked(no list widget)`. Derive first from `GuiStorageScanner`
+at `fc1b18a7` … then carry whichever part the pin expresses over slice
+18's menu … or re-record `blocked(<symbol>)` per part at `11cd443`.
+Concrete assertion if carried: far from a linked scanner, `ctl screen`
+parses the inventory rows, `ctl click-slot <row>` answers with that
+inventory's parsed contents and no FE moves, with
+`SELFTEST=tabletlist` inverting it."* The derivation ran first
+(evidence:
+`ports/_shared/evidence/rftoolsstorage/tabletlist-11cd443/verify-first.log`:
+upstream `GuiStorageScanner`/`StorageScannerTileEntity`/
+`PacketGetInventoryInfo`/`PacketReturnInventoryInfo` at `fc1b18a7`,
+plus the pin's surface). The clone (`/tmp/opencode/rftabletlist-up`)
+was deleted after these findings were recorded.
+
+**Pin:** Horizon `11cd4438f756aa5ed1fb90802dfde0cf7a9e38be`,
+horizon-mixins `e59da9094f0c2fdda6c627fe9eff22dec6a906f0`, mod API 0.2,
+game 26.3. **Version 0.2.27.**
+
+### Derivation (the storage list, cited)
+
+| Piece | Upstream at `fc1b18a7` | Verdict |
+|---|---|---|
+| the rows | `WidgetList storageList` (`GuiStorageScanner:246`): row 0 `addStorageLine(null, "All routable", false)` (:544), rows 1..N one `InventoryInfo(pos, name, routable, block)` a found inventory (:545-549, `PacketGetInventoryInfo.doscan` -> `findInventories`), row panel `BlockRender.renderItem(c.block())` (:573) | **carried as slots** — the tablet menu's second row: slot 309 the sentinel, slots 310.. one block stack a shown inventory, in walk order, first eight (deviation 33) |
+| row labels, star choice, scroll, hilighted rows | display-name label + routable `ImageChoiceLabel` in the wide view (:575-598), slider scroll (:258), search hilight (:552-559) | `blocked(no list widget)` — `surface.json` counts widgetlist/listwidget 0; no label/star/scroll surface on any menu. The star itself is slice 12's `routable` command |
+| `select` → contents | `DefaultSelectionEvent.select` -> `getInventoryOnServer` (:354-365) -> `getInventoryForBlock` (`TileEntity:1131`): sentinel aggregates the starred, a cell lists its own, free; the item list then shows that row (`updateContentsList:439`) | **carried** — a list-slot click tells slice 14's `contents_readout` line (free) and refreshes the item rows to the row's contents; the selection is kept per window, upstream's transient `lastSelectedInventory` |
+| item click after a select | `requestItem` sends `getSelectedContainerPos()` (:526-534); `requestStack` (`TileEntity:1048`): sentinel -> starred walk, a cell -> that inventory alone with no routable test (:1092-1095) | **carried** — `request_readout` gained the selected cell as its walk scope; the sentinel (and every command) keeps the starred walk |
+| double-click → highlight-and-close | `doubleClick` -> `hilightSelectedContainer` (:325-340): row 0/-1 nothing, else *"The inventory is now highlighted"* + `closeContainer()`; the highlight itself is a commented `@todo 1.14` (:335) | `blocked(no double-click signal)` — `menu_clicked` carries ClickType ids only; the pin client sends mode 6 (pickup-all) on a double-click only with a carried stack (`inventory_input.rs:210-221`), so a display-row double-click arrives as two mode-0 selects, and `ctl click-slot` has no double gesture at all. Proven in game: two rapid clicks stay two selects, menu open, buffer unchanged |
+| tablet GUI install, screen modules, craftable rows | RFToolsBase tablet screens; `StorageControlScreenModule`; craftable list rows | standing `blocked(no client screen for a blockless menu)` / `blocked(no Screen module block)` / `blocked(no crafting manager)` (slice 28) |
+
+Pin surfaces measured for the carried parts: `ServerHost::open_menu`
+(rows 1..=6, `host/menus.rs:20`), `menu_set_items` (whole-menu refresh,
+title stays), `hook:menu_clicked` (slice 28), slice 23's refreshed and
+saved inventory order (the rows' order, taken right after the
+open-time scan refreshes it), and slice 14's `contents_readout`.
+
+### What the slice does
+
+- **Pure rules** (`runtime.rs`): `tablet_list_click(slot, button, mode,
+  first, shown)` — a pickup (mode 0) or shift-click (mode 1) on a shown
+  list slot, either button, answers its row index (0 = sentinel);
+  anything else (outside the shown slots, a bad button, swap/throw/
+  drag/pickup-all) is `None`. `tablet_list_row(row, cells)` maps a row
+  index the way `getSelectedContainerPos` does: 0 -> the sentinel,
+  `i > 0` -> `cells[i - 1]`, past the list -> not a row.
+- **Glue** (`support.rs`): the tablet menu's second row (slots 9..17,
+  `ctl` 309..317) is the list — sentinel stack first, then one block
+  stack a shown inventory, capped at eight, from the order the
+  open-time scan just refreshed. The window registry now records the
+  shown cells and the selected row. A list click resolves the scanner
+  exactly as an item click does (link, stale, `may_touch`), tells the
+  row's `contents …` line for free, keeps the selection for the menu's
+  later clicks, and repaints the item rows from that row. An item-row
+  click pulls scoped: a selected cell walks that inventory alone
+  (star or not, `may_use_target` still gating), the sentinel the
+  starred walk; a pull refresh repaints item rows *and* list rows,
+  since `menu_set_items` replaces every slot.
+
+### Deviation this slice adds
+
+33. **The tablet's storage list is slots, not a widget** — recorded
+    with slice 28's deviations above: star stack for the sentinel, an
+    eight-inventory cap, no labels/star/scroll, a per-window transient
+    selection, and the sentinel refresh recounting the starred
+    aggregate instead of slice 28's whole box.
+
+**Changelog (0.2.27).** The tablet menu grows the scanner GUI's
+storage list in its second row: far from a linked scanner, `ctl
+screen` shows the All routable sentinel slot and one slot a shown
+inventory; clicking a list slot answers that row's contents for free
+and shows them in the item rows, and an item click then pulls from
+the selected inventory alone — including an unstarred one the starred
+walk would have refused. The list widget's labels, star choice and
+scroll, and its double-click, stay `blocked(...)` per the derivation
+table. Everything else is unchanged.
+
+### Red → green
+
+Two runtime rules were written first and stubbed to no-select
+(`tablet_list_click`/`tablet_list_row` answering `None`) and the suite
+run **before** implementing them
+(`tabletlist-11cd443/slice29-red.log`): `106 passed; 2 failed`,
+`TEST_EXIT:101` — `a_click_on_a_tablet_list_row_selects_that_row`
+(`left: None` against `Some(0)`) and
+`the_tablet_list_rows_name_the_sentinel_then_each_inventory`. Green:
+**108 passed** (105 + 3 runtime), `CLIPPY_EXIT:0`, `FMT_EXIT:0`
+(`tabletlist-11cd443/slice29-test.log`, `slice29-clippy.log`;
+`sdk-test.log` refreshed from the green run).
+
+### In game (`ports/_shared/evidence/rftoolsstorage-e2e/`)
+
+| Leg | Log | Verdict |
+|---|---|---|
+| default, the launcher-built 0.2.27 package | `e2e-tabletlist.log` | **PASS** + `EXIT:0` |
+| control (the same Nightly without the package) | `e2e-tabletlist-control.log` | **FAIL** + `EXIT:1` (`{"error":"unknown item rftoolsstorage:storage_scanner"}`) |
+| `SELFTEST=tabletlist` (also `TABLETLIST_SELFTEST=1`) | `e2e-tabletlist-selftest.log` | **FAIL** + `EXIT:1` — asserts the barrel row listed the chest's stone |
+
+The new legs (far from the first linked scanner at 5,000 FE: its
+starred chest holds 64 stone, a new unstarred barrel two blocks west
+holds 32 dirt; the second scanner's buffer never moves):
+
+```
+tabletlist open screen json: {"screen":"container","title":[… "rftoolsstorage:storage_scanner: minecraft:dirt 32, minecraft:stone 64 (4900/50000 FE)"],"rows":[{"slot":300,"item":"minecraft:dirt","count":32},{"slot":301,"item":"minecraft:stone","count":64},{"slot":309,"item":"minecraft:nether_star","count":1},{"slot":310,"item":"minecraft:chest","count":1},{"slot":311,"item":"minecraft:barrel","count":1}]}
+tabletlist list rows: 309:minecraft:nether_star x1, 310:minecraft:chest x1, 311:minecraft:barrel x1
+tabletlist sentinel click: rftoolsstorage:storage_scanner: contents all: minecraft:stone 64
+tabletlist sentinel buffer: 4900
+tabletlist barrel click: rftoolsstorage:storage_scanner: contents 11 102 6: minecraft:dirt 32
+tabletlist barrel buffer: 4900
+tabletlist barrel item rows: 'minecraft:dirt x32'
+tabletlist rapid clicks screen: container (buffer 4900)
+tabletlist dirt pull: rftoolsstorage:storage_scanner: pulled 32 minecraft:dirt (4800/50000 FE)
+tabletlist pull buffers/inventory: first 4900 -> 4800, dirt 0 -> 32, barrel 0, chest 64
+tabletlist post-pull item rows: ''
+tabletclick list-pull other buffer: 5800 -> 5800
+```
+
+`ctl screen` parses the list rows exact (309 sentinel, 310 chest,
+311 barrel, nothing else in 309..317); the sentinel click answers
+`contents all` with the starred chest's stone only — no dirt, buffer
+4900 before and after; the barrel click answers its own cell's
+contents and refreshes the item rows to `minecraft:dirt x32` (no
+stone), still 4900; two rapid barrel clicks leave the menu open at
+4900 (the measured double-click boundary); the dirt click then pulls
+the barrel's 32 at the full price — the starred walk alone holds no
+dirt, so the pull succeeding at all is the selection's differential —
+leaving the chest's 64 stone and the second scanner's 5800 untouched.
+Slice 28's plain-pull leg now expects the refreshed rows
+`'minecraft:nether_star x1, minecraft:chest x1'` (the item rows empty,
+the list rows left, deviation 33). The inverted leg fails on the
+barrel click itself: `FAIL: the barrel row answered '…
+contents 11 102 6: minecraft:dirt 32' at buffer 4900 (no FE moved),
+so this inverted assertion fails as it must`. Every earlier phase
+passes in the same run, slices 1–28 included (tablet clicks, Tag
+sort, dump, compact, ordering).
+
+### Coverage (the families this slice changes)
+
+| Family | State |
+|---|---|
+| list rows parsed by `ctl screen` (sentinel + per-inventory block stacks, slot order exact) | **tested** — 309/310/311 quoted (`e2e-tabletlist.log`) |
+| sentinel select → `contents all` (starred only), free | **tested** — stone 64, no dirt, buffer 4900 unchanged |
+| inventory select → that row's contents, free, item rows refreshed | **tested** — `contents 11 102 6: minecraft:dirt 32`, rows `dirt x32`, buffer unchanged |
+| item click scoped to the selected (unstarred) inventory | **tested** — pulled 32 dirt (4800), barrel 0, chest 64, other scanner 5800 |
+| sentinel selection keeps the starred walk (slice 28 legs) | **tested** — slice 28's plain/shift/right/poor clicks green in the same run |
+| clicks off the list rows / bad modes | **tested (unit)** — `a_click_off_the_tablet_list_rows_selects_nothing` |
+| row labels, per-row star choice, scroll past eight, hilighted rows | **blocked(no list widget)** — no surface at `11cd443` (derivation) |
+| double-click highlight-and-close | **blocked(no double-click signal)** — two rapid clicks are two selects in game (menu stays open, buffer unchanged); upstream's highlight is itself a commented stub |
+| slice 28's plain-refresh expectation | **updated** — refreshed rows now keep the list rows (deviation 33) |
+
+### Traps this slice paid for
+
+1. **`menu_set_items` replaces every slot.** Slice 28's refresh passed
+   nine slots and relied on padding; with a list section below them a
+   nine-slot refresh would erase the rows, so the refresh repaints
+   the sentinel and inventory stacks from the recorded cells every
+   time.
+2. **The menu's second row was already there.** Slice 18's menu is two
+   rows (18 slots) but only nine were ever filled; the list section
+   needed no larger menu, only the will to use the padding — and
+   slice 28's leg that asserted an *empty* refresh had to learn that
+   the list rows are not item rows.
+
+### Next slice
+
+The **list widget's remainder** — display-name labels, the per-row
+routable star choice, scrolling past the eight shown inventories, and
+the double-click — is `blocked(no list widget)` /
+`blocked(no double-click signal)` at `11cd443`, and upstream's own
+highlight is a stub besides. Re-derive those two verdicts first at
+the next pin (a list/row widget surface, or a double-click signal on
+`menu_clicked`, is the missing symbol), then carry whichever part
+lands. Concrete assertion if carried: far from a linked scanner with
+nine-plus inventories in the box, `ctl screen`/`ctl ui` parses named
+rows past the eighth, `ctl click-slot <star>` toggles that row's
+routable star with the parsed `contents all` changing to match, and a
+double-click on a row closes the menu answering the highlight line —
+with `SELFTEST` inverting each. Standing re-verifications unchanged:
+the tier verdicts (slice 25, `blocked(container per block)`), the
+dump module's `blocked(no Screen module block)` (slice 26), scanner
+compact/cycle/visible-size `blocked(no list widget)` (slice 22), XNet
+out, and the `modular_storage` recipe `blocked(rftoolsbase:machine_frame)`
+until the rftoolsbase port is re-cut at `11cd443`.
+
 ## Verification
 
 Skills: superpowers/using-superpowers, writing-plans, test-driven-development, systematic-debugging, verification-before-completion; BeautifulRust/rust-best-practices, rust-port
@@ -4984,6 +5189,33 @@ Skills: superpowers/using-superpowers, writing-plans, test-driven-development, s
 Full evidence in [`VALIDATION.md`](VALIDATION.md); the e2e logs are in
 `ports/_shared/evidence/rftoolsstorage-e2e/` (the game legs) and
 `ports/_shared/evidence/rftoolsstorage/` (the ladder, package and fits).
+
+**Slice 29 — the tablet's storage list (2026-12-12, pin `11cd443`, version 0.2.27)**
+
+| Step | Command | Result |
+|---|---|---|
+| Derivation (verify-first) | upstream `GuiStorageScanner`/`StorageScannerTileEntity`/`PacketGetInventoryInfo`/`PacketReturnInventoryInfo` at `fc1b18a7` + pin surface (`surface.json` widget counts, `open_menu`/`menu_set_items`/`menu_clicked`, `inventory_input.rs` double-click gate) | per-part verdicts cited (`tabletlist-11cd443/verify-first.log`); rows/select/scoped pull carried as menu slots, widget remainder `blocked(no list widget)`, double-click `blocked(no double-click signal)`; clone deleted after recording |
+| Red proof (rules) | `cargo test` with `tablet_list_click`/`tablet_list_row` stubbed to `None` | **FAILED. 106 passed; 2 failed**, `TEST_EXIT:101` (`tabletlist-11cd443/slice29-red.log`) |
+| Runtime + glue tests | `cargo test` (slot, remote forwarded, `BUILD_LOCAL` unset) | **108 passed**, 0 failed, `TEST_EXIT:0` (`slice29-test.log`, `sdk-test.log` refreshed) |
+| Lints | `cargo clippy --all-targets -- -D warnings` (slot, remote forwarded) | `CLIPPY_EXIT:0`, 0 warnings (`slice29-clippy.log`) |
+| Formatting | `rustfmt --edition 2024 --check src/{lib,support,runtime}.rs` (local pass) | `FMT_EXIT:0` |
+| SDK gate | `cargo horizon-mod check` (`BUILD_LOCAL=1`, local) | `TREE_CHECK_EXIT:0` (`slice29-build.log`) |
+| Package | `rm -f Cargo.lock && cargo horizon-mod build`, twice in one slot run (`BUILD_LOCAL=1`, local) | **161,365 B**, SHA-256 `c93c0ba68259190c6e5263d71affc3600ff7170fae1a7dad67b8f95d180f0ab3`, **`cmp`-identical** (`slice29-build.log`) |
+| Package check | `cargo horizon-mod check rftoolsstorage.hmod` | `rftoolsstorage 0.2.27 (native-mod, format native-1/11cd443…/e59da90…, for 26.3)`, **161,365 bytes**, `FILE_CHECK_EXIT:0` (`slice29-build.log`) |
+| Entries | `unzip -l rftoolsstorage.hmod` | **76 files**, no `Cargo.lock` |
+| fits, the pin | `cargo horizon-mod fits … --build 11cd4438…38be` | `11cd443  made for`, `FITS_PIN_EXIT:0` |
+| fits, another build | `cargo horizon-mod fits … --build 0b14f8ac…ca4` | `FITS_OTHER_EXIT:1` — correctly refused |
+| launcher build | `BUILD_LOCAL=1 ports/tools/launcher-game.sh build rftoolsstorage` | exit 0 (`slice29-launcher-build.log`) |
+| in game | `build-slot.sh e2e … -- bash tools/e2e.sh` (`CONTROL_GAME=`, `BUILD_LOCAL=1`) | **PASS** + `EXIT:0` (`rftoolsstorage-e2e/e2e-tabletlist.log`) — far tablet: list rows parsed exact (309 sentinel, 310 chest, 311 barrel), sentinel click `contents all: minecraft:stone 64` free at 4900, barrel click `contents 11 102 6: minecraft:dirt 32` free with item rows refreshed to dirt, two rapid clicks stay selects, scoped dirt pull 32 (4800, chest/other untouched); every earlier phase green in the same run |
+| control | the same leg on the Nightly without the package | **FAIL** + `EXIT:1` (`{"error":"unknown item rftoolsstorage:storage_scanner"}`) (`e2e-tabletlist-control.log`) |
+| selftest | `SELFTEST=tabletlist` (also `TABLETLIST_SELFTEST=1`) | **FAIL** + `EXIT:1` — *"the barrel row answered '… contents 11 102 6: minecraft:dirt 32' at buffer 4900 (no FE moved), so this inverted assertion fails as it must"* (`e2e-tabletlist-selftest.log`) |
+| e2e gate | `check-e2e-logs.py rftoolsstorage-e2e --strict` and `check-e2e-logs.py rftoolsstorage --strict` | `logs=96 ok=96` and `logs=14 ok=14`, both exit 0 |
+| slice gate | `check-slice.py rftoolsstorage --strict` | `ok rftoolsstorage: pin, ladder, both verdicts, notes`, exit 0 |
+| package gate | `verify-sdk-package.py rftoolsstorage` | `1/1 package(s) verified`, exit 0 (`package matches the tree`, `108 passed` via refreshed `sdk-test.log`, R9) |
+| recipe types | `check-recipe-types.py rftoolsstorage` | `rftoolsstorage: ok`, exit 0 |
+| skills gate | `check-skills.py --notes ports/rftoolsstorage --strict` | PASS |
+
+Scoped `BUILD_LOCAL=1` (local): horizon-mod check/build/fits, launcher build, e2e legs (the e2e script launches `--offscreen`). Unit/clippy/fmt ran forwarded to the remote slot with `BUILD_LOCAL` unset (fmt is the local `rustfmt` pass on the three sources).
 
 **Slice 28 — the tablet's screen clicks (2026-12-12, pin `11cd443`, version 0.2.26)**
 

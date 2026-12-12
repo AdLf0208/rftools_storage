@@ -242,6 +242,24 @@
 #      asserts the plain click pulled 1 at the tenth price (MUST end
 #      `FAIL:` + `EXIT:1`).
 #
+#  33. **the tablet storage list (slice 29)**: the tablet menu's second row is
+#      `GuiStorageScanner`'s left `WidgetList` over slice 18's menu — slot 309
+#      is the "All routable" sentinel (a star stack), slots after it one per
+#      shown inventory carrying its block stack (chest, barrel, parsed exact
+#      from `ctl screen`). Clicking the sentinel answers `contents all`
+#      (starred only: the chest's stone, not the unstarred barrel's dirt)
+#      for free; clicking the barrel's row answers its own contents and
+#      refreshes the item rows to them, still free (buffer parsed
+#      before/after); then a dirt click on the refreshed row pulls from the
+#      selected barrel alone (the starred walk holds no dirt — the
+#      differential), leaving the chest's stone and the other scanner's
+#      buffer untouched. Two rapid clicks on a list row are two selects
+#      (the pin has no double-click signal for a display row, and upstream's
+#      highlight is a commented stub): the menu stays open, recorded
+#      `blocked(no double-click signal)`. The inverted
+#      `TABLETLIST_SELFTEST=1` (also `SELFTEST=tabletlist`) asserts the
+#      barrel row listed the chest's stone (MUST end `FAIL:` + `EXIT:1`).
+#
 #  29. **the tiers audit (slice 25, no version change)**: the storage tiers
 #      2-4 (`storage_module1..3`) and the remote module (`storage_module6`)
 #      re-derived at pin `11cd443` are `blocked(...)` per part (container
@@ -295,7 +313,9 @@
 # SELFTEST=tagsort) for slice 27 (the Tag order MUST NOT have happened: the run
 # MUST fail), and TABLETCLICK_SELFTEST=1 (also SELFTEST=tabletclick) for
 # slice 28 (the plain row click MUST NOT have pulled 1 at the tenth price:
-# the run MUST fail).
+# the run MUST fail), and TABLETLIST_SELFTEST=1 (also SELFTEST=tabletlist)
+# for slice 29 (the barrel row MUST NOT have listed the chest's stone: the
+# run MUST fail).
 # COUNTERFACTUAL=1 puts a vanilla barrel where the scanner would be and proves the
 # same commands answer `not a storage scanner` on it. CONTROL_GAME runs the same
 # rig on the Nightly without the package and fails there (`EXIT:1`): the block and
@@ -342,6 +362,7 @@ TIERS_SELFTEST=${TIERS_SELFTEST:-0}
 DUMP_SELFTEST=${DUMP_SELFTEST:-0}
 TAGSORT_SELFTEST=${TAGSORT_SELFTEST:-0}
 TABLETCLICK_SELFTEST=${TABLETCLICK_SELFTEST:-0}
+TABLETLIST_SELFTEST=${TABLETLIST_SELFTEST:-0}
 
 SCANNER=rftoolsstorage:storage_scanner
 STORAGE=rftoolsstorage:modular_storage
@@ -2903,7 +2924,13 @@ chest_total=$(inv_total "$((TX + 2))" "$TY" "$TZ")
 menu=$(ctl screen)
 click_rows=$(jq -r '[.slots[]? | select(.slot >= 300 and ((.item // "") != "")) | "\(.item) x\(.count)"] | join(", ")' <<<"$menu")
 echo "tabletclick plain refreshed rows: '$click_rows'"
-[ -z "$click_rows" ] || fail "the menu did not refresh after the plain pull: '$click_rows'"
+# Slice 29: the item rows refresh empty, but the storage-list rows below
+# them (sentinel + chest) remain — a refresh repaints the whole menu.
+case "$click_rows" in
+    *"minecraft:stone x"*) fail "the item rows did not refresh empty after the plain pull: '$click_rows'" ;;
+    *"minecraft:nether_star x1"*"minecraft:chest x1"*) ;;
+    *) fail "the refreshed menu lost its storage-list rows: '$click_rows'" ;;
+esac
 assert_second_buffer plain
 if [ "$TABLETCLICK_SELFTEST" = 1 ] || [ "$SELFTEST" = "tabletclick" ]; then
     say "TABLETCLICK_SELFTEST: assert the plain click pulled 1 at the tenth price (must fail)"
@@ -2994,6 +3021,145 @@ echo "tabletclick poor buffers/inventory: first 5 -> $first_after, stone $stone_
 assert_second_buffer poor
 set_energy "$TX" "$TY" "$TZ" 5000
 ctl close >/dev/null 2>&1 || true
+
+say "== THE TABLET STORAGE LIST: the sentinel and per-inventory rows (slice 29) =="
+# `GuiStorageScanner`'s left WidgetList over slice 18's tablet menu: the
+# menu's second row carries the "All routable" sentinel slot first, then one
+# slot a shown inventory with its block stack. A list click selects the row
+# (`getInventoryForBlock`: the row's contents, free) and refreshes the item
+# rows to them; an item click then pulls from the selected inventory alone.
+# Rig: the first scanner (radius 2) with its starred chest (64 stone, TX+2)
+# and a new unstarred barrel two blocks west holding 32 dirt.
+ctl wait 4 >/dev/null
+ctl command "execute in minecraft:overworld run tp @s $((TX + 4)).5 $TY $((TZ)).5" >/dev/null
+ctl wait 8
+BX=$((TX - 2))
+BY=$TY
+BZ=$TZ
+ctl setblock "$BX" "$((BY - 1))" "$BZ" minecraft:stone >/dev/null
+ctl setblock "$BX" "$BY" "$BZ" minecraft:barrel >/dev/null
+ctl wait 4
+ctl command "item replace block $BX $BY $BZ container.0 with minecraft:dirt 32" >/dev/null
+ctl wait 4
+barrel_n=$(data_block "$BX" "$BY" "$BZ" 'Items[0].count')
+barrel_id=$(data_block "$BX" "$BY" "$BZ" 'Items[0].id')
+echo "tabletlist barrel at $BX $BY $BZ: $barrel_n x $barrel_id"
+[ "$barrel_n" = 32 ] && [ "$barrel_id" = "minecraft:dirt" ] \
+    || fail "the list rig's barrel holds '$barrel_n x $barrel_id', not 32 dirt"
+fill_chest "$((TX + 2))" "$TY" "$TZ" minecraft:stone 64
+set_energy "$TX" "$TY" "$TZ" 5000
+second_rig_buffer=$(energy_of "$CX" "$CY" "$CZ")
+ctl command "execute in minecraft:overworld run tp @s $((TX + 30)).5 $TY $((TZ + 30)).5" >/dev/null
+ctl wait 8
+ctl use-item >/dev/null || fail "the tablet's use did not run (tabletlist open)"
+ctl wait 12
+menu=$(ctl screen)
+echo "tabletlist open screen json: $(jq -c '{screen, title, rows: [.slots[]? | select(.slot >= 300 and ((.item // "") != "")) | {slot, item, count}]}' <<<"$menu")"
+list_rows=$(jq -r '[.slots[]? | select(.slot >= 309 and .slot <= 317 and ((.item // "") != "")) | "\(.slot):\(.item) x\(.count)"] | join(", ")' <<<"$menu")
+list_count=$(jq '[.slots[]? | select(.slot >= 309 and .slot <= 317 and ((.item // "") != ""))] | length' <<<"$menu")
+echo "tabletlist list rows: $list_rows"
+case "$list_rows" in
+    "309:minecraft:nether_star x1,"*) ;;
+    *) fail "the list section did not start with the sentinel at slot 309: '$list_rows'" ;;
+esac
+case "$list_rows" in
+    *"minecraft:chest x1"*) ;;
+    *) fail "the list section did not show the chest row: '$list_rows'" ;;
+esac
+case "$list_rows" in
+    *"minecraft:barrel x1"*) ;;
+    *) fail "the list section did not show the barrel row: '$list_rows'" ;;
+esac
+[ "$list_count" = 3 ] || fail "the list section showed $list_count rows, not sentinel + chest + barrel: '$list_rows'"
+barrel_slot=$(jq -r '[.slots[]? | select(.item == "minecraft:barrel")] | first | .slot' <<<"$menu")
+[ -n "$barrel_slot" ] && [ "$barrel_slot" != "null" ] || fail "no barrel row slot in the menu: '$list_rows'"
+echo "tabletlist barrel row slot: $barrel_slot (buffer $(energy_of "$TX" "$TY" "$TZ"), scan paid)"
+
+say "clicking the sentinel lists the starred inventories only, for free"
+ctl click-slot 309 >/dev/null || fail "the sentinel click did not run"
+sentinel_line=$(click_reply_line 'contents all')
+echo "tabletlist sentinel click: $sentinel_line"
+case "$sentinel_line" in
+    *"contents all: minecraft:stone 64"*) ;;
+    *) fail "the sentinel did not list the starred chest's stone: '$sentinel_line'" ;;
+esac
+case "$sentinel_line" in
+    *dirt*) fail "the sentinel listed the unstarred barrel's dirt: '$sentinel_line'" ;;
+    *) ;;
+esac
+buffer_now=$(energy_of "$TX" "$TY" "$TZ")
+echo "tabletlist sentinel buffer: $buffer_now"
+[ "$buffer_now" = 4900 ] || fail "the sentinel listing charged FE (buffer $buffer_now, expected 4900)"
+assert_second_buffer sentinel
+
+say "clicking the barrel row lists its own contents and refreshes the item rows, for free"
+ctl click-slot "$barrel_slot" >/dev/null || fail "the barrel row click did not run"
+barrel_line=$(click_reply_line 'contents')
+echo "tabletlist barrel click: $barrel_line"
+case "$barrel_line" in
+    *"contents $BX $BY $BZ: minecraft:dirt 32"*) ;;
+    *) fail "the barrel row did not list its 32 dirt: '$barrel_line'" ;;
+esac
+buffer_now=$(energy_of "$TX" "$TY" "$TZ")
+echo "tabletlist barrel buffer: $buffer_now"
+[ "$buffer_now" = 4900 ] || fail "the barrel listing charged FE (buffer $buffer_now, expected 4900)"
+menu=$(ctl screen)
+item_rows=$(jq -r '[.slots[]? | select(.slot >= 300 and .slot < 309 and ((.item // "") != "")) | "\(.item) x\(.count)"] | join(", ")' <<<"$menu")
+echo "tabletlist barrel item rows: '$item_rows'"
+case "$item_rows" in
+    *"minecraft:dirt x32"*) ;;
+    *) fail "the item rows did not refresh to the barrel's dirt: '$item_rows'" ;;
+esac
+case "$item_rows" in
+    *stone*) fail "the barrel's item rows showed the chest's stone: '$item_rows'" ;;
+    *) ;;
+esac
+if [ "$TABLETLIST_SELFTEST" = 1 ] || [ "$SELFTEST" = "tabletlist" ]; then
+    say "TABLETLIST_SELFTEST: assert the barrel row listed the chest's stone (must fail)"
+    case "$barrel_line" in
+        *"minecraft:stone 64"*) ;;
+        *) fail "the barrel row answered '$barrel_line' at buffer $buffer_now (no FE moved), so this inverted assertion fails as it must" ;;
+    esac
+fi
+
+say "two rapid clicks on the barrel row are two selects (no double-click signal at this pin)"
+ctl click-slot "$barrel_slot" >/dev/null || fail "the first rapid barrel click did not run"
+ctl click-slot "$barrel_slot" >/dev/null || fail "the second rapid barrel click did not run"
+ctl wait 12
+menu=$(ctl screen)
+rapid_screen=$(jq -r '.screen // "unknown"' <<<"$menu")
+echo "tabletlist rapid clicks screen: $rapid_screen (buffer $(energy_of "$TX" "$TY" "$TZ"))"
+[ "$rapid_screen" = "container" ] || fail "two rapid list clicks closed the menu ($rapid_screen); the pin sends no double-click this surface can hear, so they must stay two selects"
+[ "$(energy_of "$TX" "$TY" "$TZ")" = 4900 ] || fail "the rapid list clicks charged FE (buffer $(energy_of "$TX" "$TY" "$TZ"), expected 4900)"
+
+say "an item click after selecting the barrel pulls from the barrel alone"
+dirt_before=$(count_item minecraft:dirt)
+ctl click-slot 300 >/dev/null || fail "the dirt row click did not run"
+pulled_line=$(click_reply_line 'pulled')
+echo "tabletlist dirt pull: $pulled_line"
+case "$pulled_line" in
+    *"pulled 32 minecraft:dirt (4800/50000 FE)"*) ;;
+    *) fail "the selected-barrel click did not pull its 32 dirt at the stack price: '$pulled_line'" ;;
+esac
+buffer_now=$(energy_of "$TX" "$TY" "$TZ")
+dirt_after=$(count_item minecraft:dirt)
+barrel_total=$(inv_total "$BX" "$BY" "$BZ")
+chest_total=$(inv_total "$((TX + 2))" "$TY" "$TZ")
+echo "tabletlist pull buffers/inventory: first 4900 -> $buffer_now, dirt $dirt_before -> $dirt_after, barrel $barrel_total, chest $chest_total"
+[ "$buffer_now" = 4800 ] || fail "the barrel pull left the buffer at $buffer_now, not 4800 (4900 scan - 100 pull)"
+[ $((dirt_after - dirt_before)) = 32 ] || fail "the barrel pull gave $((dirt_after - dirt_before)) dirt, not exactly the barrel's 32"
+[ "$barrel_total" = 0 ] || fail "the barrel pull left $barrel_total dirt in the barrel, not 0"
+[ "$chest_total" = 64 ] || fail "the barrel pull touched the chest's stone ($chest_total, expected 64)"
+menu=$(ctl screen)
+item_rows=$(jq -r '[.slots[]? | select(.slot >= 300 and .slot < 309 and ((.item // "") != "")) | "\(.item) x\(.count)"] | join(", ")' <<<"$menu")
+echo "tabletlist post-pull item rows: '$item_rows'"
+case "$item_rows" in
+    *dirt*) fail "the refreshed item rows still showed the pulled dirt: '$item_rows'" ;;
+    *) ;;
+esac
+assert_second_buffer list-pull
+ctl close >/dev/null 2>&1 || true
+ctl wait 4 >/dev/null
 
 say "THE ORDERING CONTROLS: up/top/down/bottom/remove over the scanner's saved inventories list"
 # The GUI's U/T/D/B/R buttons (`StorageScannerTileEntity.moveUp/moveTop/
@@ -3623,4 +3789,4 @@ echo "contents of the apple+candle chest under Tag: $tag_row"
     || fail "the Tag-sorted row view answered '$tag_row', expected candle (candles) before apple (horse_food)"
 [ "$(energy_of "$GX" "$GY" "$GZ")" = 4700 ] || fail "the contents listing charged FE (buffer $(energy_of "$GX" "$GY" "$GZ"), expected 4700)"
 
-echo "PASS: the storage scanner places and reads back with its facing; a fresh one has no power (no power (0/50000 FE)) and reads nothing; at its default radius 1 it finds nothing two blocks away; /rftoolsstorage radius 2 widens the box and the scan answers minecraft:stone 64 for a chest two blocks away while the chest three away (minecraft:dirt 32) is outside it; radius 3 lists both, one entry a kind; every scan costs rfPerRequest (5,000 -> 4,900 -> 4,800 -> 4,700, printed in the reply); THE SCAN FILTER (the GUI's search box) keeps '@minecraft' listing both kinds, narrows 'dirt' to minecraft:dirt 32 and 'stone' to minecraft:stone 64, answers 'empty' for '@nomatch' with the price still paid (4,600), and leaves the unfiltered scan listing both (4,500) as the differential; THE SORT CHOICE orders the list (Amount- = dirt 64, stone 32, Amount+ = stone 32, dirt 64, Name = dirt 64, stone 32, Mod puts rftoolsstorage:storage_module0 after both minecraft kinds), and the saved AMOUNT_DESCENDING mode orders the list after a relaunch too (stone 64, dirt 32); an emptied buffer refuses with no power and reads nothing, and charging it again makes the scan answer again; scan and radius refuse a chest and the modular storage (not a storage scanner); the radius and the buffer survive a relaunch; THE INJECT TICK pushes 64 stone from the in-slot into the empty chest two blocks away so its Items[0] reads minecraft:stone x64 while the buffer drops by exactly one rfPerInsert (5000 -> 4980), and with the buffer at 0 the next stack stays in the slot and the chest keeps its 64, recharging proving the stall was the power (chest 128); the auto slot routes too (chest 160); items the game puts in the container are routed for one rfPerInsert; a stack nothing accepts is still charged one attempt (20 FE pays one, 19 pays none) and stays in the slot; the walk passes a full barrel for the chest behind it; the tick never writes the out slot; THE REQUEST PATH pulls 32 stone from a chest of 128 into the player's inventory (the reference's straight-to-inventory default), leaving the chest at 96 and the buffer at 4,990 for an explicit count, refuses a kind nothing holds and charges nothing, refuses below the price with the price line (costs 10, have 9), sends a ctl command's 16-stone request straight to the player too, and refuses a request whose out slot holds another kind without pulling or charging; THE INSERT PATH pushes the player's 64 stone into the chest two blocks away so its Items[0] reads minecraft:stone x64 and empties the player's stack for exactly one rfPerInsert (5000 -> 4980), inserts an explicit 10 of 64 for one more rfPerInsert, takes only the 32 a nearly-full barrel has room for and charges NOTHING for the partial insert, moves nothing and charges nothing against a full barrel (the player keeps 64), refuses a box with no routable inventory (there are no routable inventories, no charge) and refuses a chest (not a storage scanner); THE GIVE PATH hands the whole stack (64) straight to the player from a chest of 64, empties the chest and charges the FULL rfPerRequest (5000 -> 4900) with the out slot still holding the request counterfactual's dirt (it has no out slot), hands exactly one item with [single] (chest 3 -> 2, buffer 4900 -> 4800), refuses a kind nothing holds and charges nothing, and refuses below the full price with the price line (costs 100, have 99) without touching the chest, and a give on a chest is refused as not a storage scanner; the loot table drops the scanner on a survival break; the modular storage still answers 0/0 empty no module; a barrel answers not a storage scanner to the same commands; and THE ROUTABLE STAR LIST starts empty (a fresh scanner's tick routes its 64 stone nowhere and still pays one rfPerInsert), routes only the starred chest (B takes 64 while the un-starred A stays empty), still lists the un-starred A's 32 dirt in the scan (the star filters routing, not the list), restores the walk when A is re-starred (A 96), and survives a relaunch (the saved list names A, which then takes another stack, 160); THE EXPORT CHOICE (the GUI's 'Export to current container') sends the in-slot's 64 stone only to the selected inventory (B 64, A 0) for one rfPerInsert, follows the list's row (selecting A makes A 64 while B keeps its 64), saves the choice and the selection with the block so both survive a relaunch, does not fall through to the walk from a selected full barrel (the in-slot keeps its 64 and A and B stay at 64), and 'export first' restores the starred walk, which routes the same stack to B (128); THE ROW CONTENTS VIEW (the GUI list's per-row contents) answers 'contents B' with B's 128 stone and 'contents A' with A's 64 at buffer 0 and leaves the buffer at 0 (a listing is not a request), lists only the starred inventories in 'contents all' (un-starring B leaves A's 64 while B's own row still lists its 128, with nothing starred the all row is 'empty', and starring B alone lists 128), and refuses a cell outside the box, the scanner's own cell and an empty cell with 'is not an inventory in the scan box', also free; THE CRAFTING GRID (the jar's ghost pattern and its four craft buttons, carried as the grid and craft commands) reads a fresh block's pattern as empty and refuses a craft, matches the game's own recipe table (a cobblestone cell is no recipe and takes nothing, one plank is the shapeless oak button, two planks in the stick shape are minecraft:stick x4 and the saved grid key holds the two cells), crafts 4 sticks out of the storage for one set and takes exactly one plank a cell (8 -> 6, player 0 -> 4), takes one set for 4 (4 planks) and two for 8 (0 planks, 16 sticks), answers 'missing cell 1: 16 minecraft:oak_planks, cell 4: 16 minecraft:oak_planks' on an empty storage without taking anything and then crafts a whole stack (64 sticks) from 32 planks, takes the player's 2 planks before the storage's 8 (upstream's first-source order) and leaves the storage at 8, refuses an unlocked storage (missing 1 a cell, the storage keeps its 8) and refuses a cell write while unlocked ('lock the storage to change the pattern'), keeps the pattern and crafts again after a relaunch (4 more sticks), and clears with grid clear (the pattern is empty again); THE ACCESS RULE (slice 16: a scanner belongs to whoever placed it, and every cell a walk touches must be one the caller may act at and must carry no vanilla lock) hides a starred but locked chest from the scan, from the all row and from its own row (refused as is not an inventory in the scan box), refuses to star or select it, pulls nothing from it for a request or a give (nothing to pull, nothing to give, chest and buffer unchanged), routes the insert past it into the open chest (64 -> 128, one rfPerInsert) while it keeps its 32 dirt, refuses every cell to an adventure caller (scan empty, the row refused) and lists them again for a creative one, and lists the chest's 32 dirt only after the lock is removed (the differential), with a failed delivery leaving items and FE whole; and THE SIX SAVED RECIPES (slice 17: the GUI list's storeRecipe/selectRecipe slots, the block's recipes key and recipes/save/load) list six empty slots on a fresh storage and refuse a load of an empty one, obey the ghost cells' locked-only rule, store the stick pattern (nine cells, derived output, NBT Items/Result/Keep/Int) into slot 1, name it in the readout, restore the exact cells on load, craft 4 sticks out of the two planks the loaded recipe consumes (sticks 88 -> 92, planks 2 -> 0), keep the list and the cells across a relaunch, overwrite slot 1 with a cobblestone pattern, and refuse an empty pattern, slots 0 and 7 and a barrel; and THE OWNERLESS FIX (slice 19) un-stars a chest that was locked after it was starred (routable off answers while locked and the saved list drops the cell, while routable on stays refused), and a request whose out slot already holds 5 of the same kind hands the player exactly the 10 pulled (chest 128 -> 118, out slot keeps its 5, one tenth-price); and THE TABLET LINK (slice 20) writes a scanner link into the held tablet and, from far where an unlinked tablet refuses, scans the linked cell for one rfPerRequest (title and rows name minecraft:stone 64, buffer 5000 -> 4900), while a stale link — the linked scanner broken to stone — refuses with minecraft:stone: not a storage scanner and opens no screen; and THE TABLET CYCLE (slice 21, the jar IItemCycler hotbar cycle) links two scanners in order (stone 64 at 5,000 FE, dirt 32 at 6,000 FE on the platform east side), refuses a cycle with no link and with stone held, then from far cycles the active scanner (wrap to the first, (1/2)) and each far right click scans exactly the cycled-to scanner for one rfPerRequest with the other buffer untouched (first: title minecraft:stone 64 (4900/50000 FE), rows minecraft:stone x64; second: minecraft:dirt 32 (5900/50000 FE), rows minecraft:dirt x32, first still 4900; wrap to first again (1/2) at 4800; cycle prev wraps back to the second (2/2) at 5800, first still 4800; and THE ORDERING CONTROLS (slice 23, the GUI's up/top/down/bottom/remove over the saved inventories list) refresh to box order [A, B] on a star, send export first's stack to A (Items[0] minecraft:stone, buffer -20 exactly, B empty), clamp a repeated top, then after moving B to the top send the same stack to B only (Items[0] parsed, buffer -20 exactly, A untouched at 64), move B down (A takes the next stack, 128), bottom A, remove B (the next stack goes to A, 192, while the removed-but-starred B keeps its 64), survive a relaunch in the saved list, re-append B at the end on the scan refresh, and move it up to take the next stack (B 128, A 192); and THE COMPACT (slice 24, the modular storage GUI's z button) merges a locked storage's [10, 64, 20] stone first-fit to slot0=64, slot1=30, slot2 empty (Items entries parsed, total still 94, card-slot module kept), refuses an unlocked storage with its Items bit-identical (lock the storage to compact), and keeps the merged slots across a relaunch in the reopened grid (menu slots 300/301 parsed); and THE TIERS AUDIT (slice 25, no version change) refuses storage_module1, storage_module2, storage_module3 and storage_module6 as unknown items (parsed ctl errors) while the tier-1 readout still caps at 6400, recording the per-part blocked verdicts at 11cd443 instead of shipping inert tier items; and THE DUMP MODULE (slice 26) crafts rftoolsstorage:dump_module x1 in a real crafting table (oak buttons, iron and redstone consumed exact, parsed), refuses the dump unlinked (Module is not linked to storage scanner!) and a ghost write without the module held, links on a scanner right-click and dumps the shown 64+1 stone (two stacks, two emptied charges: buffer 5000 -> 4960, chest Items parsed, the unshown dirt stays), dumps nothing on a cleared ghost cell, dumps birch planks (and the dirt, which shares a tag with the oak ghost at this pin) under an oak-planks ghost with matching tag on (4920 FE after) and nothing with it off, refuses the shown stack below one rfPerInsert with the price line (costs 20, have 19), clears the link on a non-scanner right-click (unlinked refusal again), refuses a stale link as minecraft:stone: not a storage scanner, and leaves the compact rig's modular storage reading 94/6400 untouched; and THE TAG SORT (slice 27, the GUI list's Tag order by each kind's largest tag, the shipped first-tag loop defect fixed) saves TAG and scans candle, coal, egg, iron_pickaxe (enchantable/vanishing, not its first tag), apple, lantern, oak_slab, storage_module0 (own-id fallback) in that exact parsed order at 4900 FE, answers item-id order under sort Name on the same rig (apple first, 4800 FE), restores the Tag order on the second Tag scan (4700 FE), and orders the apple+candle chest's row contents candle before apple for free; and THE TABLET SCREEN CLICKS (slice 28, GuiStorageScanner's item-row select over slice 18's tablet menu) parse the far tablet's row slots (slot 300 minecraft:stone x64, title naming the linked scanner at 4900/50000 FE), pull a whole stack on a plain click for the full rfPerRequest (pulled 64 minecraft:stone, buffer 4900 -> 4800, player stone +64, menu rows refreshed empty), pull one item on a shift-click at the tenth price (pulled 1, 4900 -> 4890, rows refreshed to x63), pull a whole stack on a right click too (upstream's widget ignores the button; stone +64), refuse a click the buffer cannot pay for at the stack price with nothing moved or charged (costs 100, have 5/50000 FE), and leave the second linked scanner's buffer untouched throughout (5800)"
+echo "PASS: the storage scanner places and reads back with its facing; a fresh one has no power (no power (0/50000 FE)) and reads nothing; at its default radius 1 it finds nothing two blocks away; /rftoolsstorage radius 2 widens the box and the scan answers minecraft:stone 64 for a chest two blocks away while the chest three away (minecraft:dirt 32) is outside it; radius 3 lists both, one entry a kind; every scan costs rfPerRequest (5,000 -> 4,900 -> 4,800 -> 4,700, printed in the reply); THE SCAN FILTER (the GUI's search box) keeps '@minecraft' listing both kinds, narrows 'dirt' to minecraft:dirt 32 and 'stone' to minecraft:stone 64, answers 'empty' for '@nomatch' with the price still paid (4,600), and leaves the unfiltered scan listing both (4,500) as the differential; THE SORT CHOICE orders the list (Amount- = dirt 64, stone 32, Amount+ = stone 32, dirt 64, Name = dirt 64, stone 32, Mod puts rftoolsstorage:storage_module0 after both minecraft kinds), and the saved AMOUNT_DESCENDING mode orders the list after a relaunch too (stone 64, dirt 32); an emptied buffer refuses with no power and reads nothing, and charging it again makes the scan answer again; scan and radius refuse a chest and the modular storage (not a storage scanner); the radius and the buffer survive a relaunch; THE INJECT TICK pushes 64 stone from the in-slot into the empty chest two blocks away so its Items[0] reads minecraft:stone x64 while the buffer drops by exactly one rfPerInsert (5000 -> 4980), and with the buffer at 0 the next stack stays in the slot and the chest keeps its 64, recharging proving the stall was the power (chest 128); the auto slot routes too (chest 160); items the game puts in the container are routed for one rfPerInsert; a stack nothing accepts is still charged one attempt (20 FE pays one, 19 pays none) and stays in the slot; the walk passes a full barrel for the chest behind it; the tick never writes the out slot; THE REQUEST PATH pulls 32 stone from a chest of 128 into the player's inventory (the reference's straight-to-inventory default), leaving the chest at 96 and the buffer at 4,990 for an explicit count, refuses a kind nothing holds and charges nothing, refuses below the price with the price line (costs 10, have 9), sends a ctl command's 16-stone request straight to the player too, and refuses a request whose out slot holds another kind without pulling or charging; THE INSERT PATH pushes the player's 64 stone into the chest two blocks away so its Items[0] reads minecraft:stone x64 and empties the player's stack for exactly one rfPerInsert (5000 -> 4980), inserts an explicit 10 of 64 for one more rfPerInsert, takes only the 32 a nearly-full barrel has room for and charges NOTHING for the partial insert, moves nothing and charges nothing against a full barrel (the player keeps 64), refuses a box with no routable inventory (there are no routable inventories, no charge) and refuses a chest (not a storage scanner); THE GIVE PATH hands the whole stack (64) straight to the player from a chest of 64, empties the chest and charges the FULL rfPerRequest (5000 -> 4900) with the out slot still holding the request counterfactual's dirt (it has no out slot), hands exactly one item with [single] (chest 3 -> 2, buffer 4900 -> 4800), refuses a kind nothing holds and charges nothing, and refuses below the full price with the price line (costs 100, have 99) without touching the chest, and a give on a chest is refused as not a storage scanner; the loot table drops the scanner on a survival break; the modular storage still answers 0/0 empty no module; a barrel answers not a storage scanner to the same commands; and THE ROUTABLE STAR LIST starts empty (a fresh scanner's tick routes its 64 stone nowhere and still pays one rfPerInsert), routes only the starred chest (B takes 64 while the un-starred A stays empty), still lists the un-starred A's 32 dirt in the scan (the star filters routing, not the list), restores the walk when A is re-starred (A 96), and survives a relaunch (the saved list names A, which then takes another stack, 160); THE EXPORT CHOICE (the GUI's 'Export to current container') sends the in-slot's 64 stone only to the selected inventory (B 64, A 0) for one rfPerInsert, follows the list's row (selecting A makes A 64 while B keeps its 64), saves the choice and the selection with the block so both survive a relaunch, does not fall through to the walk from a selected full barrel (the in-slot keeps its 64 and A and B stay at 64), and 'export first' restores the starred walk, which routes the same stack to B (128); THE ROW CONTENTS VIEW (the GUI list's per-row contents) answers 'contents B' with B's 128 stone and 'contents A' with A's 64 at buffer 0 and leaves the buffer at 0 (a listing is not a request), lists only the starred inventories in 'contents all' (un-starring B leaves A's 64 while B's own row still lists its 128, with nothing starred the all row is 'empty', and starring B alone lists 128), and refuses a cell outside the box, the scanner's own cell and an empty cell with 'is not an inventory in the scan box', also free; THE CRAFTING GRID (the jar's ghost pattern and its four craft buttons, carried as the grid and craft commands) reads a fresh block's pattern as empty and refuses a craft, matches the game's own recipe table (a cobblestone cell is no recipe and takes nothing, one plank is the shapeless oak button, two planks in the stick shape are minecraft:stick x4 and the saved grid key holds the two cells), crafts 4 sticks out of the storage for one set and takes exactly one plank a cell (8 -> 6, player 0 -> 4), takes one set for 4 (4 planks) and two for 8 (0 planks, 16 sticks), answers 'missing cell 1: 16 minecraft:oak_planks, cell 4: 16 minecraft:oak_planks' on an empty storage without taking anything and then crafts a whole stack (64 sticks) from 32 planks, takes the player's 2 planks before the storage's 8 (upstream's first-source order) and leaves the storage at 8, refuses an unlocked storage (missing 1 a cell, the storage keeps its 8) and refuses a cell write while unlocked ('lock the storage to change the pattern'), keeps the pattern and crafts again after a relaunch (4 more sticks), and clears with grid clear (the pattern is empty again); THE ACCESS RULE (slice 16: a scanner belongs to whoever placed it, and every cell a walk touches must be one the caller may act at and must carry no vanilla lock) hides a starred but locked chest from the scan, from the all row and from its own row (refused as is not an inventory in the scan box), refuses to star or select it, pulls nothing from it for a request or a give (nothing to pull, nothing to give, chest and buffer unchanged), routes the insert past it into the open chest (64 -> 128, one rfPerInsert) while it keeps its 32 dirt, refuses every cell to an adventure caller (scan empty, the row refused) and lists them again for a creative one, and lists the chest's 32 dirt only after the lock is removed (the differential), with a failed delivery leaving items and FE whole; and THE SIX SAVED RECIPES (slice 17: the GUI list's storeRecipe/selectRecipe slots, the block's recipes key and recipes/save/load) list six empty slots on a fresh storage and refuse a load of an empty one, obey the ghost cells' locked-only rule, store the stick pattern (nine cells, derived output, NBT Items/Result/Keep/Int) into slot 1, name it in the readout, restore the exact cells on load, craft 4 sticks out of the two planks the loaded recipe consumes (sticks 88 -> 92, planks 2 -> 0), keep the list and the cells across a relaunch, overwrite slot 1 with a cobblestone pattern, and refuse an empty pattern, slots 0 and 7 and a barrel; and THE OWNERLESS FIX (slice 19) un-stars a chest that was locked after it was starred (routable off answers while locked and the saved list drops the cell, while routable on stays refused), and a request whose out slot already holds 5 of the same kind hands the player exactly the 10 pulled (chest 128 -> 118, out slot keeps its 5, one tenth-price); and THE TABLET LINK (slice 20) writes a scanner link into the held tablet and, from far where an unlinked tablet refuses, scans the linked cell for one rfPerRequest (title and rows name minecraft:stone 64, buffer 5000 -> 4900), while a stale link — the linked scanner broken to stone — refuses with minecraft:stone: not a storage scanner and opens no screen; and THE TABLET CYCLE (slice 21, the jar IItemCycler hotbar cycle) links two scanners in order (stone 64 at 5,000 FE, dirt 32 at 6,000 FE on the platform east side), refuses a cycle with no link and with stone held, then from far cycles the active scanner (wrap to the first, (1/2)) and each far right click scans exactly the cycled-to scanner for one rfPerRequest with the other buffer untouched (first: title minecraft:stone 64 (4900/50000 FE), rows minecraft:stone x64; second: minecraft:dirt 32 (5900/50000 FE), rows minecraft:dirt x32, first still 4900; wrap to first again (1/2) at 4800; cycle prev wraps back to the second (2/2) at 5800, first still 4800; and THE ORDERING CONTROLS (slice 23, the GUI's up/top/down/bottom/remove over the saved inventories list) refresh to box order [A, B] on a star, send export first's stack to A (Items[0] minecraft:stone, buffer -20 exactly, B empty), clamp a repeated top, then after moving B to the top send the same stack to B only (Items[0] parsed, buffer -20 exactly, A untouched at 64), move B down (A takes the next stack, 128), bottom A, remove B (the next stack goes to A, 192, while the removed-but-starred B keeps its 64), survive a relaunch in the saved list, re-append B at the end on the scan refresh, and move it up to take the next stack (B 128, A 192); and THE COMPACT (slice 24, the modular storage GUI's z button) merges a locked storage's [10, 64, 20] stone first-fit to slot0=64, slot1=30, slot2 empty (Items entries parsed, total still 94, card-slot module kept), refuses an unlocked storage with its Items bit-identical (lock the storage to compact), and keeps the merged slots across a relaunch in the reopened grid (menu slots 300/301 parsed); and THE TIERS AUDIT (slice 25, no version change) refuses storage_module1, storage_module2, storage_module3 and storage_module6 as unknown items (parsed ctl errors) while the tier-1 readout still caps at 6400, recording the per-part blocked verdicts at 11cd443 instead of shipping inert tier items; and THE DUMP MODULE (slice 26) crafts rftoolsstorage:dump_module x1 in a real crafting table (oak buttons, iron and redstone consumed exact, parsed), refuses the dump unlinked (Module is not linked to storage scanner!) and a ghost write without the module held, links on a scanner right-click and dumps the shown 64+1 stone (two stacks, two emptied charges: buffer 5000 -> 4960, chest Items parsed, the unshown dirt stays), dumps nothing on a cleared ghost cell, dumps birch planks (and the dirt, which shares a tag with the oak ghost at this pin) under an oak-planks ghost with matching tag on (4920 FE after) and nothing with it off, refuses the shown stack below one rfPerInsert with the price line (costs 20, have 19), clears the link on a non-scanner right-click (unlinked refusal again), refuses a stale link as minecraft:stone: not a storage scanner, and leaves the compact rig's modular storage reading 94/6400 untouched; and THE TAG SORT (slice 27, the GUI list's Tag order by each kind's largest tag, the shipped first-tag loop defect fixed) saves TAG and scans candle, coal, egg, iron_pickaxe (enchantable/vanishing, not its first tag), apple, lantern, oak_slab, storage_module0 (own-id fallback) in that exact parsed order at 4900 FE, answers item-id order under sort Name on the same rig (apple first, 4800 FE), restores the Tag order on the second Tag scan (4700 FE), and orders the apple+candle chest's row contents candle before apple for free; and THE TABLET SCREEN CLICKS (slice 28, GuiStorageScanner's item-row select over slice 18's tablet menu) parse the far tablet's row slots (slot 300 minecraft:stone x64, title naming the linked scanner at 4900/50000 FE), pull a whole stack on a plain click for the full rfPerRequest (pulled 64 minecraft:stone, buffer 4900 -> 4800, player stone +64, item rows refreshed empty with the storage-list rows left), pull one item on a shift-click at the tenth price (pulled 1, 4900 -> 4890, rows refreshed to x63), pull a whole stack on a right click too (upstream's widget ignores the button; stone +64), refuse a click the buffer cannot pay for at the stack price with nothing moved or charged (costs 100, have 5/50000 FE), and leave the second linked scanner's buffer untouched throughout (5800); and THE TABLET STORAGE LIST (slice 29, GuiStorageScanner's left WidgetList over the tablet menu) parses the far menu's list rows exact (slot 309 minecraft:nether_star sentinel, then minecraft:chest and minecraft:barrel block stacks), answers the sentinel click with contents all listing only the starred chest's stone 64 for free (no dirt, buffer 4900 unchanged), answers the barrel row click with its own contents (contents TX-2 TY TZ: minecraft:dirt 32) for free and refreshes the item rows to dirt x32, keeps two rapid list clicks as two selects with the menu open (no double-click signal at this pin), then pulls the selected barrel's 32 dirt on an item click at the full price (4800, barrel 0, chest stone 64 untouched, the other scanner's buffer untouched)"

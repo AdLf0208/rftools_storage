@@ -2056,6 +2056,43 @@ pub fn tablet_click_explicit(click: TabletClick) -> Option<u32> {
     }
 }
 
+/// Classify a click on the tablet menu's storage-list section (the slots
+/// from `first`, `shown` of them: the "All routable" sentinel first, then
+/// one slot per shown inventory) as a list `select`, the way upstream's
+/// `WidgetList` storage rows answer a click with the row's contents
+/// (`getInventoryOnServer`). Returns the row index within the section —
+/// 0 is the sentinel — or `None` when the click is not a list select:
+/// outside the shown slots, a bad button, or a mode with no select
+/// action (swap, clone, throw, drag, pickup-all). The double-click is
+/// not a mode the pin can send for a display row (see `notes.md` slice
+/// 29), so no highlight answer exists here.
+#[must_use]
+pub fn tablet_list_click(
+    slot: i32,
+    button: i32,
+    mode: i32,
+    first: usize,
+    shown: usize,
+) -> Option<usize> {
+    let slot = usize::try_from(slot).ok()?;
+    if !(0..=1).contains(&button) || !(0..=1).contains(&mode) {
+        return None;
+    }
+    slot.checked_sub(first).filter(|row| *row < shown)
+}
+
+/// The inventory a storage-list row names: row 0 is the "All routable"
+/// sentinel (`None` inside), row `i > 0` is `cells[i - 1]`, upstream's
+/// `getSelectedContainerPos` mapping. A row past the shown inventories
+/// is not a row at all (the outer `None`).
+#[must_use]
+pub fn tablet_list_row(row: usize, cells: &[[i32; 3]]) -> Option<Option<[i32; 3]>> {
+    match row {
+        0 => Some(None),
+        _ => cells.get(row - 1).copied().map(Some),
+    }
+}
+
 // --- the dump module (slice 26) -------------------------------------------
 //
 // `DumpModuleItem` is a Screen module for the storage scanner (not a modular
@@ -4340,6 +4377,112 @@ mod tests {
             "pickup-all is no row request"
         );
         assert_eq!(tablet_click(0, 0, 0, 0), None, "no rows, no request");
+    }
+
+    #[test]
+    fn a_click_on_a_tablet_list_row_selects_that_row() {
+        // The storage list's slots start after the nine item rows: a
+        // pickup (mode 0, either button — the widget ignores the button)
+        // or a shift-click (mode 1) on a shown list slot selects it, and
+        // the row index is 0 for the "All routable" sentinel.
+        assert_eq!(
+            tablet_list_click(9, 0, 0, 9, 3),
+            Some(0),
+            "the sentinel slot selects the all-routable row"
+        );
+        assert_eq!(
+            tablet_list_click(10, 1, 0, 9, 3),
+            Some(1),
+            "a right pickup on the first inventory selects it"
+        );
+        assert_eq!(
+            tablet_list_click(11, 0, 1, 9, 3),
+            Some(2),
+            "a shift-click on the second inventory selects it"
+        );
+    }
+
+    #[test]
+    fn a_click_off_the_tablet_list_rows_selects_nothing() {
+        // Item-row slots, slots past the shown list, the player's own
+        // inventory, a bad button and the modes with no select action
+        // (swap 2, throw 4, drag 5, pickup-all 6) select nothing.
+        assert_eq!(tablet_list_click(8, 0, 0, 9, 3), None, "an item row slot");
+        assert_eq!(
+            tablet_list_click(12, 0, 0, 9, 3),
+            None,
+            "past the shown list"
+        );
+        assert_eq!(
+            tablet_list_click(27, 0, 0, 9, 3),
+            None,
+            "a player inventory slot"
+        );
+        assert_eq!(
+            tablet_list_click(-999, 0, 0, 9, 3),
+            None,
+            "outside the window"
+        );
+        assert_eq!(tablet_list_click(9, 2, 0, 9, 3), None, "a bad button");
+        assert_eq!(
+            tablet_list_click(9, 0, 2, 9, 3),
+            None,
+            "a swap is no select"
+        );
+        assert_eq!(
+            tablet_list_click(9, 0, 4, 9, 3),
+            None,
+            "a throw is no select"
+        );
+        assert_eq!(
+            tablet_list_click(9, 0, 5, 9, 3),
+            None,
+            "a drag is no select"
+        );
+        assert_eq!(
+            tablet_list_click(9, 0, 6, 9, 3),
+            None,
+            "pickup-all is no select"
+        );
+        assert_eq!(
+            tablet_list_click(9, 0, 0, 9, 0),
+            None,
+            "no list shown, no select"
+        );
+    }
+
+    #[test]
+    fn the_tablet_list_rows_name_the_sentinel_then_each_inventory() {
+        // Upstream's getSelectedContainerPos: row 0 is the (-1, -1, -1)
+        // "All routable" sentinel, row i>0 is inventories[i-1], and a row
+        // past the list is not a row.
+        let cells = [[13, 102, -9], [20, 102, 30]];
+        assert_eq!(
+            tablet_list_row(0, &cells),
+            Some(None),
+            "row 0 is the all-routable sentinel"
+        );
+        assert_eq!(
+            tablet_list_row(1, &cells),
+            Some(Some([13, 102, -9])),
+            "row 1 is the first inventory"
+        );
+        assert_eq!(
+            tablet_list_row(2, &cells),
+            Some(Some([20, 102, 30])),
+            "row 2 is the second inventory"
+        );
+        assert_eq!(tablet_list_row(3, &cells), None, "past the list is no row");
+        assert_eq!(
+            tablet_list_row(1, &[]),
+            None,
+            "with no inventories only the sentinel row exists"
+        );
+        assert_eq!(
+            tablet_list_row(0, &[]),
+            Some(None),
+            "the sentinel exists even with no inventories"
+        );
     }
 
     #[test]

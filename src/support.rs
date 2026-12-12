@@ -60,8 +60,8 @@ use crate::runtime::{
     search_namespace, select_recipe, selection_line, slot_accepts, sort_found, sort_found_by_tag,
     spend_power, star, store_recipe, stored_recipe_line, tablet_active_link, tablet_click,
     tablet_click_explicit, tablet_cycle_index, tablet_cycle_line, tablet_link_line,
-    tablet_link_list, tablet_linked_pos, tablet_list_append, tablet_rows, tablet_stale_line,
-    tablet_target, target_open,
+    tablet_link_list, tablet_linked_pos, tablet_list_append, tablet_list_click, tablet_list_row,
+    tablet_rows, tablet_stale_line, tablet_target, target_open,
 };
 
 /// The block this slice implements, exactly as the content declares it.
@@ -151,6 +151,22 @@ const DUMP: &str = crate::runtime::DUMP_MODULE;
 /// The nine slots the tablet shows: the jar's `StorageControlScreenModule` has a
 /// nine-item monitor; here the scan reply's rows fill them.
 const TABLET_SLOTS: usize = 9;
+/// The tablet menu's own slots: the nine item rows and, in the menu's second
+/// row, the storage list (slice 29) — the "All routable" sentinel first, then
+/// one slot per shown inventory. The menu is two rows (18 slots), as slice 18
+/// opened it; the list section is what its second row was padding before.
+const TABLET_MENU_SLOTS: usize = 18;
+/// The first slot of the tablet menu's storage-list section, right after the
+/// item rows.
+const TABLET_LIST_FIRST: usize = TABLET_SLOTS;
+/// The most inventories the list section shows (the sentinel plus eight);
+/// upstream's `WidgetList` scrolls past that, the pin's chest menu cannot,
+/// so a ninth inventory is off-screen until the menu is reopened (slice 29).
+const TABLET_LIST_MAX: usize = 8;
+/// The stack the list's sentinel slot shows: upstream's row is a star icon
+/// (`ImageLabel`, `GuiStorageScanner.addStorageLine`), and a star is the
+/// closest vanilla stack a chest-menu slot can carry (slice 29, deviation).
+const TABLET_SENTINEL: &str = "minecraft:nether_star";
 /// The vanilla component an item's linked block position rides in, as the jar's
 /// tablet data does. The array is `rftoolsstorage.scanner = [x, y, z]`.
 const KEY_CUSTOM_DATA: &str = "minecraft:custom_data";
@@ -197,39 +213,76 @@ static SCANNER_KEY: OnceLock<BlockKey> = OnceLock::new();
 /// read-only level host, which cannot name an item, and only this block's own
 /// drop takes the carried contents.
 static ITEM_KEY: OnceLock<ItemKey> = OnceLock::new();
+/// What an open tablet menu remembers (slices 28–29): its window id, the
+/// inventories its storage-list section showed (in display order, the cells
+/// behind the list slots), and the row the player selected there (`None` is
+/// the "All routable" sentinel) — upstream's transient `lastSelectedInventory`
+/// for this menu, forgotten when it closes.
+#[derive(Clone)]
+struct TabletWindow {
+    window: i32,
+    cells: Vec<[i32; 3]>,
+    selected: Option<[i32; 3]>,
+}
+
 /// The window id of each player's open tablet menu, recorded when the tablet
 /// opens it and forgotten when it closes (slice 28): `menu_clicked` hears
 /// clicks in every menu a mod opened, so only the recorded window is this
 /// tablet's. Transient by nature — a relaunch forgets it, and the next right
 /// click opens (and records) a fresh menu.
-static TABLET_WINDOWS: OnceLock<Mutex<HashMap<u128, i32>>> = OnceLock::new();
+static TABLET_WINDOWS: OnceLock<Mutex<HashMap<u128, TabletWindow>>> = OnceLock::new();
 
-fn tablet_windows() -> &'static Mutex<HashMap<u128, i32>> {
+fn tablet_windows() -> &'static Mutex<HashMap<u128, TabletWindow>> {
     TABLET_WINDOWS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-fn record_tablet_window(uuid: u128, window: i32) {
+fn record_tablet_window(uuid: u128, window: i32, cells: Vec<[i32; 3]>) {
     tablet_windows()
         .lock()
         .expect("tablet window registry lock poisoned")
-        .insert(uuid, window);
+        .insert(
+            uuid,
+            TabletWindow {
+                window,
+                cells,
+                selected: None,
+            },
+        );
 }
 
 fn forget_tablet_window(uuid: u128, window: i32) {
     let mut windows = tablet_windows()
         .lock()
         .expect("tablet window registry lock poisoned");
-    if windows.get(&uuid) == Some(&window) {
+    if windows
+        .get(&uuid)
+        .is_some_and(|state| state.window == window)
+    {
         windows.remove(&uuid);
     }
 }
 
-fn is_tablet_window(uuid: u128, window: i32) -> bool {
-    tablet_windows()
+/// The remembered state of the tablet menu `window`, or `None` when the
+/// click is not in this tablet's recorded menu.
+fn tablet_window_state(uuid: u128, window: i32) -> Option<TabletWindow> {
+    let windows = tablet_windows()
         .lock()
-        .expect("tablet window registry lock poisoned")
-        .get(&uuid)
-        == Some(&window)
+        .expect("tablet window registry lock poisoned");
+    let state = windows.get(&uuid)?;
+    (state.window == window).then(|| state.clone())
+}
+
+/// Records the storage-list row a tablet menu click selected (`None` is the
+/// sentinel), for the clicks that follow in the same menu.
+fn set_tablet_selection(uuid: u128, window: i32, selected: Option<[i32; 3]>) {
+    let mut windows = tablet_windows()
+        .lock()
+        .expect("tablet window registry lock poisoned");
+    if let Some(state) = windows.get_mut(&uuid)
+        && state.window == window
+    {
+        state.selected = selected;
+    }
 }
 
 fn block_key() -> BlockKey {
@@ -605,15 +658,20 @@ fn tablet_use(host: HostSide<'_>, event: &mut UseItemEvent<'_>) -> Option<Intera
         tablet_tell(host, player, &reply);
         return Some(InteractionResult::Fail);
     }
-    let mut slots: Vec<Option<ItemStack>> = vec![None; TABLET_SLOTS];
+    // The menu's second row is the storage list (slice 29): the sentinel
+    // first, then one slot a shown inventory carrying that inventory's
+    // block item — upstream's row panel renders `c.block()` the same way.
+    // `scan_readout` just refreshed and saved the inventory order, so the
+    // walk's list is the order the rows show.
+    let cells = tablet_list_cells(host, at);
+    let mut slots: Vec<Option<ItemStack>> = vec![None; TABLET_MENU_SLOTS];
     for (slot, (id, count)) in tablet_rows(&reply, TABLET_SLOTS).into_iter().enumerate() {
-        let Some(key) = Identifier::parse(&id)
-            .ok()
-            .and_then(|id| host.item_key(&id))
-        else {
-            continue;
-        };
-        slots[slot] = ItemStack::new(key, count);
+        slots[slot] = stack_of(&*host, &id, count);
+    }
+    slots[TABLET_LIST_FIRST] = stack_of(&*host, TABLET_SENTINEL, 1);
+    for (index, cell) in cells.iter().enumerate() {
+        let block = block_id_at(&*host, *cell);
+        slots[TABLET_LIST_FIRST + 1 + index] = stack_of(&*host, &block, 1);
     }
     // The pin's blockless mod-menu path (`PlayerRef::open_mod_menu`) opens a
     // server window but binds no client screen: `native_screen` is asked for a
@@ -630,8 +688,9 @@ fn tablet_use(host: HostSide<'_>, event: &mut UseItemEvent<'_>) -> Option<Intera
     match opened {
         Ok(Some(window)) => {
             // The click hook hears every native menu; only clicks in this
-            // recorded window are the tablet screen's row clicks (slice 28).
-            record_tablet_window(event.player, window);
+            // recorded window are the tablet screen's row clicks (slice 28),
+            // its list rows (slice 29) included.
+            record_tablet_window(event.player, window, cells);
             Some(InteractionResult::Success)
         }
         _ => {
@@ -659,66 +718,92 @@ fn tablet_in_inventory(host: &dyn Host, player: PlayerRef) -> Option<ItemStack> 
     fallback
 }
 
-/// A click in a menu a mod opened (`menu_clicked`, slice 28): the pin's
-/// native menus move nothing on a click — each reaches the mod — so a click
-/// on a tablet row slot runs the GUI's own item-row rule
-/// (`GuiStorageScanner`'s `select` → `requestStack`: a plain click a whole
-/// stack at `rfPerRequest`, a shift-click one item at the tenth price) and
-/// the menu is refreshed from a free recount, as the GUI refreshes its list
-/// after a request. Only the tablet's recorded window is heard; clicks in
-/// any other menu, on the player's own slots, or in a mode with no row
-/// action do nothing.
-pub(crate) fn on_menu_clicked(host: &mut dyn ServerHost, event: &mut MenuClickedEvent) {
-    if !is_tablet_window(event.uuid, event.window) {
-        return;
-    }
-    let Some(click) = tablet_click(event.slot, event.button, event.mode, TABLET_SLOTS) else {
-        return;
+/// An item stack of `id` × `count`, or `None` when the id names no item the
+/// game knows — the display stacks of the tablet menu (slice 29).
+fn stack_of(host: &dyn Host, id: &str, count: u32) -> Option<ItemStack> {
+    let key = Identifier::parse(id)
+        .ok()
+        .and_then(|id| host.item_key(&id))?;
+    ItemStack::new(key, count)
+}
+
+/// The inventories the tablet menu's storage-list section shows for the
+/// scanner at `at`, in display order: the walk order the open-time scan
+/// refreshed and saved (slice 23), capped at [`TABLET_LIST_MAX`] and limited
+/// to cells whose block has an item stack to show — upstream's row renders
+/// the inventory's block, so a cell with no block item has no row here.
+fn tablet_list_cells(host: &mut dyn ServerHost, at: [i32; 3]) -> Vec<[i32; 3]> {
+    let Some(entity) = scanner_entity(&*host, at) else {
+        return Vec::new();
     };
-    let Ok(slot) = usize::try_from(event.slot) else {
-        return;
-    };
-    let Some(player) = host.player(event.uuid) else {
-        return;
-    };
-    let Some(menu) = host.menu(event.uuid, event.window) else {
-        return;
-    };
-    let Some(Some(stack)) = menu.slot(&*host, slot) else {
-        return;
-    };
+    let data = entity.data(&*host);
+    let radius = saved_radius(data.as_ref());
     let Some(level) = host.level(host.dimension()) else {
-        return;
+        return Vec::new();
     };
-    let permission =
-        PermissionLevel::from_level(i32::from(player.permission_level(&*host).unwrap_or(0)));
-    let source = CommandSource::Player { player, permission };
-    // The scanner the menu was opened for: the linked cell in the tablet the
-    // player carries (its list and active cell, slice 20/21), else the
-    // nearest scanner in reach — the same resolution `tablet_use` makes.
-    let Some(tablet) = tablet_in_inventory(&*host, player) else {
-        return;
-    };
+    let mut cells = Vec::new();
+    for cell in walk_candidates(host, level, at, radius, data.as_ref()) {
+        if cells.len() >= TABLET_LIST_MAX {
+            break;
+        }
+        if stack_of(&*host, &block_id_at(&*host, cell), 1).is_some() {
+            cells.push(cell);
+        }
+    }
+    cells
+}
+
+/// The full slot vector of the tablet menu: the item rows from `found`, the
+/// sentinel, then one block stack a shown inventory (slice 29).
+fn tablet_menu_slots(
+    host: &dyn Host,
+    found: &[Found],
+    cells: &[[i32; 3]],
+) -> Vec<Option<ItemStack>> {
+    let mut slots: Vec<Option<ItemStack>> = vec![None; TABLET_MENU_SLOTS];
+    for (slot, entry) in found.iter().take(TABLET_SLOTS).enumerate() {
+        slots[slot] = stack_of(host, &entry.item, entry.count);
+    }
+    slots[TABLET_LIST_FIRST] = stack_of(host, TABLET_SENTINEL, 1);
+    for (index, cell) in cells.iter().enumerate() {
+        let block = block_id_at(host, *cell);
+        slots[TABLET_LIST_FIRST + 1 + index] = stack_of(host, &block, 1);
+    }
+    slots
+}
+
+/// The scanner a click in the tablet menu acts on, with the same refusals
+/// `tablet_use` answers: the linked cell in the carried tablet (its list and
+/// active cell, slices 20/21), else the nearest scanner in reach, gated by
+/// `may_touch`. `None` — after telling the player why — when there is no
+/// tablet, no scanner, a stale link or no permission.
+fn resolve_tablet_scanner(
+    host: &mut dyn ServerHost,
+    source: &CommandSource,
+    player: PlayerRef,
+    level: LevelRef,
+) -> Option<[i32; 3]> {
+    let tablet = tablet_in_inventory(&*host, player)?;
     let linked = tablet_link(&tablet);
     let linked_is_scanner = linked.is_some_and(|pos| is_scanner(&*host, pos));
     let nearest = if linked.is_none() {
-        nearest_scanner(host, player, &source, level)
+        nearest_scanner(host, player, source, level)
     } else {
         None
     };
     let Some(target) = tablet_target(linked, linked_is_scanner, nearest) else {
         tablet_tell(host, player, "no scanner network in range");
-        return;
+        return None;
     };
     let at = match target {
         TabletTarget::Linked(at) | TabletTarget::Nearest(at) => at,
         TabletTarget::Stale(at) => {
             let line = tablet_stale_line(&block_id_at(&*host, at));
             tablet_tell(host, player, &line);
-            return;
+            return None;
         }
     };
-    if !may_touch(host, &source, level, at) {
+    if !may_touch(host, source, level, at) {
         tablet_tell(
             host,
             player,
@@ -727,53 +812,172 @@ pub(crate) fn on_menu_clicked(host: &mut dyn ServerHost, event: &mut MenuClicked
                 INSPECT_RANGE
             ),
         );
-        return;
+        return None;
     }
-    // The GUI's row click is `requestStack` (slice 7's command path): the
-    // plain/shift choice is only its amount — no count (whole stack, full
-    // price) or one item (the tenth price) — and every refusal it answers
-    // (no power, out slot, nothing to pull) charges and moves nothing.
-    let line = request_readout(host, &source, at, &stack, tablet_click_explicit(click));
-    tablet_tell(host, player, &line);
-    if line.contains(": pulled ") {
-        refresh_tablet_menu(host, &source, at, event.uuid, event.window);
-    }
+    Some(at)
 }
 
-/// The tablet menu after a row click pulled something: a free recount of the
-/// scanner's box (a listing is not a request — upstream's GUI refreshes its
-/// list after `requestItem` without a second charge) written back through
-/// `menu_set_items`, so the rows name what is left. The title keeps the
-/// open-time scan reply and its FE; the buffer's truth is the saved compound
-/// and the `pulled …` line the click answered.
+/// One storage-list row's contents as sorted kinds: `getInventoryForBlock`'s
+/// two branches (slice 14's `contents_readout` without its line) — a cell
+/// lists its own contents, the sentinel lists only the starred inventories.
+/// A cell the caller may not use lists nothing.
+fn row_found(
+    host: &mut dyn ServerHost,
+    source: &CommandSource,
+    pos: [i32; 3],
+    target: Option<[i32; 3]>,
+) -> Vec<Found> {
+    let Some(entity) = scanner_entity(&*host, pos) else {
+        return Vec::new();
+    };
+    let data = entity.data(&*host);
+    let radius = saved_radius(data.as_ref());
+    let sort = saved_sort(data.as_ref());
+    let Some(level) = host.level(host.dimension()) else {
+        return Vec::new();
+    };
+    let entries = match target {
+        Some(at) => {
+            if may_use_target(host, Driver::Caller(source), level, at) {
+                cell_entries(host, level, at)
+            } else {
+                Vec::new()
+            }
+        }
+        None => {
+            let routable = saved_routable(data.as_ref());
+            let candidates = walk_candidates(host, level, pos, radius, data.as_ref());
+            let mut entries = Vec::new();
+            for at in scan_targets(
+                &mut *host,
+                level,
+                pos,
+                &routable,
+                &candidates,
+                Driver::Caller(source),
+            ) {
+                entries.extend(cell_entries(host, level, at));
+            }
+            entries
+        }
+    };
+    sorted_found(host, sort, &merge_counts(&entries))
+}
+
+/// A click in a menu a mod opened (`menu_clicked`, slices 28–29): the pin's
+/// native menus move nothing on a click — each reaches the mod — so a click
+/// on a tablet item-row slot runs the GUI's own item-row rule
+/// (`GuiStorageScanner`'s `select` → `requestStack`: a plain click a whole
+/// stack at `rfPerRequest`, a shift-click one item at the tenth price),
+/// scoped to the storage-list row the player selected in this menu (the
+/// sentinel keeps the starred walk), and a click on a list slot runs the
+/// list's `select` → `getInventoryOnServer`: the row's contents, told to the
+/// player for free, and the item rows refreshed to them. Only the tablet's
+/// recorded window is heard; clicks in any other menu, on the player's own
+/// slots, or in a mode with no row action do nothing.
+pub(crate) fn on_menu_clicked(host: &mut dyn ServerHost, event: &mut MenuClickedEvent) {
+    let Some(state) = tablet_window_state(event.uuid, event.window) else {
+        return;
+    };
+    let TabletWindow {
+        cells, selected, ..
+    } = state;
+    let Some(player) = host.player(event.uuid) else {
+        return;
+    };
+    let Some(level) = host.level(host.dimension()) else {
+        return;
+    };
+    let permission =
+        PermissionLevel::from_level(i32::from(player.permission_level(&*host).unwrap_or(0)));
+    let source = CommandSource::Player { player, permission };
+    if let Some(click) = tablet_click(event.slot, event.button, event.mode, TABLET_SLOTS) {
+        let Ok(slot) = usize::try_from(event.slot) else {
+            return;
+        };
+        let Some(menu) = host.menu(event.uuid, event.window) else {
+            return;
+        };
+        let Some(Some(stack)) = menu.slot(&*host, slot) else {
+            return;
+        };
+        let Some(at) = resolve_tablet_scanner(host, &source, player, level) else {
+            return;
+        };
+        // The GUI's row click is `requestStack` (slice 7's command path): the
+        // plain/shift choice is only its amount — no count (whole stack, full
+        // price) or one item (the tenth price) — and every refusal it answers
+        // (no power, out slot, nothing to pull) charges and moves nothing.
+        // `selected` is this menu's list row: a cell scopes the pull to that
+        // inventory alone, the sentinel to the starred walk.
+        let line = request_readout(
+            host,
+            &source,
+            at,
+            &stack,
+            tablet_click_explicit(click),
+            selected,
+        );
+        tablet_tell(host, player, &line);
+        if line.contains(": pulled ") {
+            refresh_tablet_menu(
+                host,
+                &source,
+                at,
+                event.uuid,
+                event.window,
+                selected,
+                &cells,
+            );
+        }
+        return;
+    }
+    let shown = cells.len() + 1;
+    let Some(row) = tablet_list_click(
+        event.slot,
+        event.button,
+        event.mode,
+        TABLET_LIST_FIRST,
+        shown,
+    ) else {
+        return;
+    };
+    let Some(target) = tablet_list_row(row, &cells) else {
+        return;
+    };
+    let Some(at) = resolve_tablet_scanner(host, &source, player, level) else {
+        return;
+    };
+    // The list's select is `getInventoryForBlock` (slice 14): a listing is
+    // not a request, so it charges nothing. A refused row (the cell left
+    // the box since the menu opened) changes no selection.
+    let line = contents_readout(host, &source, at, target);
+    tablet_tell(host, player, &line);
+    if line.contains("is not an inventory in the scan box") {
+        return;
+    }
+    set_tablet_selection(event.uuid, event.window, target);
+    refresh_tablet_menu(host, &source, at, event.uuid, event.window, target, &cells);
+}
+
+/// The tablet menu after a list select or a row click pulled something: a
+/// free recount of the selected row (a listing is not a request — upstream's
+/// GUI refreshes its list after `requestItem` without a second charge)
+/// written back through `menu_set_items`, so the item rows name what the
+/// selected row holds and the list rows stay. The title keeps the open-time
+/// scan reply and its FE; the buffer's truth is the saved compound and the
+/// `pulled …` line the click answered.
 fn refresh_tablet_menu(
     host: &mut dyn ServerHost,
     source: &CommandSource,
     at: [i32; 3],
     uuid: u128,
     window: i32,
+    selected: Option<[i32; 3]>,
+    cells: &[[i32; 3]],
 ) {
-    let Some(entity) = scanner_entity(&*host, at) else {
-        return;
-    };
-    let data = entity.data(&*host);
-    let radius = saved_radius(data.as_ref());
-    let sort = saved_sort(data.as_ref());
-    let Some(level) = host.level(host.dimension()) else {
-        return;
-    };
-    let order = walk_candidates(host, level, at, radius, data.as_ref());
-    let found = scan_found(host, Driver::Caller(source), at, &order, "");
-    let found = sorted_found(host, sort, &found);
-    let mut slots: Vec<Option<ItemStack>> = vec![None; TABLET_SLOTS];
-    for (slot, entry) in found.into_iter().take(TABLET_SLOTS).enumerate() {
-        if let Some(key) = Identifier::parse(&entry.item)
-            .ok()
-            .and_then(|id| host.item_key(&id))
-        {
-            slots[slot] = ItemStack::new(key, entry.count);
-        }
-    }
+    let found = row_found(host, source, at, selected);
+    let slots = tablet_menu_slots(&*host, &found, cells);
     let _ = host.menu_set_items(uuid, window, slots);
 }
 
@@ -3050,12 +3254,18 @@ fn contents_readout(
 /// goes straight into their inventory (`give_stack`, as `/give`), and the out
 /// slot is written only when there is no player to give it to or the give is
 /// refused — the reference's own fallback.
+///
+/// `selected` is the GUI list's selected row (`requestStack`'s `invPos`): the
+/// sentinel (`None`) walks the starred inventories, a cell walks that one
+/// inventory alone with no star test — upstream's two branches. The command
+/// passes `None`; the tablet menu passes its window's selection (slice 29).
 fn request_readout(
     host: &mut dyn ServerHost,
     source: &CommandSource,
     pos: [i32; 3],
     requested: &ItemStack,
     explicit: Option<u32>,
+    selected: Option<[i32; 3]>,
 ) -> String {
     let block = block_id_at(&*host, pos);
     if !is_storage_scanner(&block) {
@@ -3099,10 +3309,19 @@ fn request_readout(
     let wanted = wanted.min(room);
     // The walk follows the saved inventory list in its order (slice 23),
     // without refreshing it — a request is a list consumer, as upstream's
-    // `requestStack` streams `inventories` as the last scan left it.
-    let candidates = host.level(host.dimension()).map_or_else(Vec::new, |level| {
-        walk_candidates(&mut *host, level, pos, radius, data.as_ref())
-    });
+    // `requestStack` streams `inventories` as the last scan left it. A
+    // selected cell scopes the walk to that inventory alone (its own
+    // routable set, so the star filter passes it and `may_use_target`
+    // still gates it); the sentinel is the starred walk.
+    let (candidates, routable) = match selected {
+        Some(cell) => (vec![cell], vec![cell]),
+        None => (
+            host.level(host.dimension()).map_or_else(Vec::new, |level| {
+                walk_candidates(&mut *host, level, pos, radius, data.as_ref())
+            }),
+            routable,
+        ),
+    };
     // The walk and its delivery commit together (the finding's second half): a
     // refused give or a refused out-slot write leaves every inventory as it was,
     // and the price is charged only for what reached its destination.
@@ -4769,7 +4988,7 @@ pub(crate) fn on_run_mod_command(
                 },
                 Some(_) => None,
             };
-            request_readout(host, event.source, pos, requested, explicit)
+            request_readout(host, event.source, pos, requested, explicit, None)
         }
         "give" => {
             let Some(requested) = item_argument!(event.command.argument("item")) else {
