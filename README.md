@@ -141,6 +141,7 @@ locked. The visual ghost panel itself is not ported — the pin has no ghost slo
 | `/rftoolsstorage load <x> <y> <z> <slot 1..6>` | copies a saved recipe's nine cells back into the live pattern (double-clicking a list row); an empty slot refuses |
 | `/rftoolsstorage tablet <x> <y> <z>` | links the held tablet to that scanner (appended to its link list and made active) |
 | `/rftoolsstorage cycle [prev]` | the tablet hotbar cycle: walks the held tablet's linked scanners forward (`prev` back), wrapping at both ends |
+| `/rftoolsstorage compact <x> <y> <z>` | the modular storage GUI's compact button: a locked storage lifts every stack and re-inserts them, merging equal stacks; an unlocked one refuses and changes nothing |
 
 They need an operator or a player within 8 blocks of the block — except a
 **scanner**, which belongs to the player who placed it (an operator may always
@@ -195,7 +196,7 @@ the old `.hnmod` pin (`1d63e0a5…` / `5a64af93…`) is retired with the format.
 
 ```sh
 cd ports/rftoolsstorage
-cargo test                                    # the pure rules: 82 runtime tests + 10 glue tests (92)
+cargo test                                    # the pure rules: 86 runtime tests + 10 glue tests (96)
 cargo clippy --all-targets -- -D warnings
 rustfmt --edition 2024 --check src/lib.rs src/support.rs src/runtime.rs
 cargo horizon-mod check                       # the SDK gate: format, manifest, code, API usage
@@ -221,7 +222,7 @@ Evidence and the exact commands: [`VALIDATION.md`](VALIDATION.md).
 ## Layout
 
 ```
-horizon-mod.toml        the only manifest: id, version 0.2.22, api "0.2", side "both",
+horizon-mod.toml        the only manifest: id, version 0.2.23, api "0.2", side "both",
                         capabilities, [native] game/horizon/mixins
 Cargo.toml              one crate; horizon-mod-api from .horizon/sdk
 src/lib.rs              the one #[mod_api::horizon_mod] impl Hooks (register, right_click_block,

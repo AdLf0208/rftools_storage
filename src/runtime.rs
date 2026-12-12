@@ -278,6 +278,38 @@ impl Storage {
         count - left
     }
 
+    /// `ModularStorageTileEntity.compact()`: locked only; lift every non-empty
+    /// stack out in slot order, clear the slots, then re-insert each lifted
+    /// stack in lift order (`ItemHandlerHelper.insertItem`'s first-fit walk,
+    /// discarding any remainder). `limits[i]` is slot `i`'s stack cap (its
+    /// item's own size); a missing entry reads as [`SLOT_LIMIT`].
+    pub fn compact(&mut self, limits: &[u32]) -> CompactPress {
+        if self.tier.is_none() {
+            return CompactPress::NoModule;
+        }
+        if !self.locked {
+            return CompactPress::Unlocked;
+        }
+        // Lift every non-empty stack out in slot order, clearing its slot as
+        // it goes (upstream's first loop), then re-insert each in lift order.
+        let mut lifted: Vec<(Kind, u32, u32)> = Vec::new();
+        for (index, slot) in self.slots.iter_mut().enumerate() {
+            if let Some(held) = slot.take()
+                && held.count > 0
+            {
+                let limit = limits.get(index).copied().unwrap_or(SLOT_LIMIT);
+                lifted.push((held.kind, held.count, limit));
+            }
+        }
+        for (kind, count, limit) in lifted {
+            // The remainder is discarded, as compact() discards
+            // insertItem's return; stacks that came out of capped slots
+            // always fit back, so it stays empty in practice.
+            let _ = self.insert(&kind, count, limit);
+        }
+        CompactPress::Compacted
+    }
+
     /// Takes up to `max_stack` (never more than 64) out of the first stored
     /// slot, in slot order.
     pub fn extract_first(&mut self, max_stack: u32) -> Option<Taken> {
@@ -348,6 +380,29 @@ fn slots_of(tier: u8) -> usize {
     TIER_SLOTS
         .get(usize::from(tier))
         .map_or(0, |n| usize::try_from(*n).unwrap_or(0))
+}
+
+/// What a compact press answers (`ModularStorageTileEntity.compact()`):
+/// upstream silently returns while unlocked; the command surface names the
+/// refusal instead, and a module-less storage has nothing to compact.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CompactPress {
+    /// The stacks were lifted, cleared and re-inserted.
+    Compacted,
+    /// A module is in but the block is not locked: nothing changed.
+    Unlocked,
+    /// No storage module: the slots are hidden and nothing changed.
+    NoModule,
+}
+
+/// The padlock button's line, and compact's: compacted, or the refusal's reason.
+#[must_use]
+pub fn compact_line(press: CompactPress) -> &'static str {
+    match press {
+        CompactPress::Compacted => "compacted",
+        CompactPress::Unlocked => "lock the storage to compact",
+        CompactPress::NoModule => "no module to compact",
+    }
 }
 
 /// What the padlock button answers.
@@ -4096,5 +4151,151 @@ mod tests {
             "rftoolsstorage:tablet_scanner: tablet cycled to 20 102 30 (2/2)",
             "the cycle answer names the new active cell and its place in the list"
         );
+    }
+
+    /// Puts `count` of `kind` straight into the storage's slot `at` (the
+    /// compact tests seed slot contents the way `/data merge … Items` does).
+    fn put(storage: &mut Storage, at: usize, kind: Kind, count: u32) {
+        storage.slots[at] = Some(Slot { kind, count });
+    }
+
+    fn counts(storage: &Storage, at: usize) -> Option<u32> {
+        storage.slots[at].as_ref().map(|slot| slot.count)
+    }
+
+    #[test]
+    fn compact_lifts_in_slot_order_and_reinserts_first_fit_with_partial_top_up() {
+        // Upstream: lift [10, 64, 20], clear, then ItemHandlerHelper's walk.
+        // The 64 tops slot 0 up by 64-10=54 (the wrapper's partial fill,
+        // GlobalStorageItemWrapper:141-159), its remainder 10 opens slot 1,
+        // and the 20 tops slot 1 up: [64, 30], total unchanged at 94.
+        let mut storage = locked(0);
+        put(&mut storage, 0, stone(), 10);
+        put(&mut storage, 1, stone(), 64);
+        put(&mut storage, 2, stone(), 20);
+        assert_eq!(storage.compact(&[64; 100]), CompactPress::Compacted);
+        assert_eq!(
+            counts(&storage, 0),
+            Some(64),
+            "slot 0 takes the 64's first 54"
+        );
+        assert_eq!(
+            counts(&storage, 1),
+            Some(30),
+            "remainder 10 plus the lifted 20"
+        );
+        assert_eq!(storage.slots[2], None, "slot 2 is cleared");
+        assert_eq!(storage.total(), 94, "no item is lost or invented");
+        assert_eq!(storage.stacks_used(), 2);
+
+        // Mixed kinds keep their own slots; only equal kinds merge.
+        let mut mixed = locked(0);
+        put(&mut mixed, 0, stone(), 10);
+        put(&mut mixed, 1, dirt(), 64);
+        put(&mut mixed, 2, stone(), 20);
+        assert_eq!(mixed.compact(&[64; 100]), CompactPress::Compacted);
+        assert_eq!(
+            counts(&mixed, 0),
+            Some(30),
+            "the two stone stacks merge in slot 0"
+        );
+        assert_eq!(counts(&mixed, 1), Some(64), "dirt keeps its full slot");
+        assert_eq!(mixed.slots[2], None, "the merged stone's slot is cleared");
+
+        // Same item, different components: apart (isSameItemSameComponents).
+        let named = Kind {
+            key: "minecraft:stone#0#Some(compound)".to_owned(),
+            label: "minecraft:stone".to_owned(),
+        };
+        let mut split = locked(0);
+        put(&mut split, 0, stone(), 10);
+        put(&mut split, 1, named.clone(), 10);
+        put(&mut split, 2, stone(), 20);
+        assert_eq!(split.compact(&[64; 100]), CompactPress::Compacted);
+        assert_eq!(counts(&split, 0), Some(30), "the plain stone stacks merge");
+        assert_eq!(
+            split.slots[1].as_ref().map(|slot| slot.kind.key.as_str()),
+            Some(named.key.as_str()),
+            "the component-carrying stack keeps its own slot"
+        );
+        assert_eq!(counts(&split, 1), Some(10));
+        assert_eq!(split.slots[2], None);
+    }
+
+    #[test]
+    fn compact_refuses_unlocked_and_moduleless_without_changing_a_slot() {
+        // compact(): `if (!isLocked()) return;` — nothing is lifted.
+        let mut unlocked = Storage::with_tier(0);
+        put(&mut unlocked, 0, stone(), 10);
+        put(&mut unlocked, 1, stone(), 20);
+        let before = unlocked.clone();
+        assert_eq!(unlocked.compact(&[64; 100]), CompactPress::Unlocked);
+        assert_eq!(unlocked, before, "an unlocked storage changes nothing");
+
+        // No module: the wrapper's empty handler lifts nothing upstream, and
+        // this port reads a module-less storage as unlocked (deviation 9),
+        // lock byte or not.
+        let mut bare = Storage::from_block(
+            None,
+            true,
+            vec![
+                Some(Slot {
+                    kind: stone(),
+                    count: 10,
+                }),
+                None,
+            ],
+        );
+        let before = bare.clone();
+        assert_eq!(bare.compact(&[64; 100]), CompactPress::NoModule);
+        assert_eq!(bare, before, "a module-less storage changes nothing");
+    }
+
+    #[test]
+    fn compact_respects_each_kinds_own_stack_limit() {
+        // A 16-stack item: [10, 10, 10] compacts to [16, 14] at its own cap.
+        let pearls = plain("minecraft:ender_pearl");
+        let mut storage = locked(0);
+        put(&mut storage, 0, pearls.clone(), 10);
+        put(&mut storage, 1, pearls.clone(), 10);
+        put(&mut storage, 2, pearls, 10);
+        assert_eq!(storage.compact(&[16; 100]), CompactPress::Compacted);
+        assert_eq!(
+            counts(&storage, 0),
+            Some(16),
+            "slot 0 fills to the item's cap"
+        );
+        assert_eq!(
+            counts(&storage, 1),
+            Some(14),
+            "the remainder plus the last 10"
+        );
+        assert_eq!(storage.slots[2], None);
+        assert_eq!(storage.total(), 30);
+
+        // Unstackable: nothing merges, every slot keeps its one item.
+        let sword = plain("minecraft:diamond_sword");
+        let mut tools = locked(0);
+        put(&mut tools, 0, sword.clone(), 1);
+        put(&mut tools, 1, sword.clone(), 1);
+        put(&mut tools, 2, sword, 1);
+        assert_eq!(tools.compact(&[1; 100]), CompactPress::Compacted);
+        assert_eq!(tools.stacks_used(), 3, "a cap of one merges nothing");
+
+        // An empty locked storage compacts to itself (upstream still sets changed).
+        let mut empty = locked(0);
+        assert_eq!(empty.compact(&[64; 100]), CompactPress::Compacted);
+        assert_eq!(empty.total(), 0);
+        assert_eq!(empty.stacks_used(), 0);
+    }
+
+    #[test]
+    fn the_compact_lines_name_the_outcome() {
+        assert_eq!(compact_line(CompactPress::Compacted), "compacted");
+        assert_eq!(
+            compact_line(CompactPress::Unlocked),
+            "lock the storage to compact"
+        );
+        assert_eq!(compact_line(CompactPress::NoModule), "no module to compact");
     }
 }

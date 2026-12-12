@@ -13,7 +13,7 @@ differences, are in [`FINDINGS.md`](FINDINGS.md).
 publishing (ARCHITECTURE.md §8); the port carries the upstream MIT notice in
 [`LICENSE`](LICENSE) and its provenance in [`LICENSE-NOTICE.md`](LICENSE-NOTICE.md).
 
-**Format: the SDK package (2026-11-18), version 0.2.22.** One flat `.hmod` —
+**Format: the SDK package (2026-11-18), version 0.2.23.** One flat `.hmod` —
 `horizon-mod.toml` + `Cargo.toml` + `src/` + `assets/` + `data/` — built by the
 launcher against SDK nightly **`11cd4438f756aa5ed1fb90802dfde0cf7a9e38be`** with
 horizon-mixins **`e59da9094f0c2fdda6c627fe9eff22dec6a906f0`** (see
@@ -39,7 +39,8 @@ horizon-mixins **`e59da9094f0c2fdda6c627fe9eff22dec6a906f0`** (see
 [`## Slice 20`](#slice-20--the-tablets-linked-block-readback-version-0220),
 [`## Slice 21`](#slice-21--the-tablet-hotbar-cycle-version-0221),
 [`## Slice 22`](#slice-22--the-scanner-gui-list-controls-re-derived-no-version-change),
-[`## Slice 23`](#slice-23--the-scanner-lists-ordering-controls-version-0222)).
+[`## Slice 23`](#slice-23--the-scanner-lists-ordering-controls-version-0222),
+[`## Slice 24`](#slice-24--the-modular-storages-compact-version-0223)).
 The retired `.hnmod` container pinned Horizon `1d63e0a5…` / mixins `5a64af93…`;
 `src/runtime.rs` was byte-identical to the retired
 `mixins/rftoolsstorage/runtime.rs` until the 2026-11-18 review fixes gave it the
@@ -109,7 +110,11 @@ scanner's saved `inventories` list — a refresh on the list-surface commands
 keeps still-valid rows in their saved order and appends new finds, every
 walk (the tick, request, give, insert, contents) follows that order, and the
 order survives a relaunch (see
-[`## Slice 23`](#slice-23--the-scanner-lists-ordering-controls-version-0222)).
+[`## Slice 23`](#slice-23--the-scanner-lists-ordering-controls-version-0222)),
+and slice 24 adds the **modular storage's compact**: `/rftoolsstorage compact
+<pos>` lifts a locked storage's stacks and re-inserts them first-fit,
+merging equal stacks into fewer fuller slots (see
+[`## Slice 24`](#slice-24--the-modular-storages-compact-version-0223)).
 The gap list below is the rest of the mod.
 
 ## Class + tier and the approach
@@ -342,7 +347,7 @@ retired helper files and their mapping are in
 | `register` → `Registrar` | declares the block-entity type `rftoolsstorage:storage_block_entity` over the block, attaches its `BlockEntityPart`, declares the menu's `MenuPart`, and declares the block's container (100 slots, every face, inputs and outputs) with its menu; **also** the scanner's type `rftoolsstorage:storage_scanner_block_entity` with its Part and `block_energy` (50,000 FE, 500 a move, no external drain) — and the scanner's saved `inventories` list (slice 23, upstream's key and `{c: [I; x, y, z]}` shape, absent until a refresh materialises it) |
 | `BlockEntityPart::block_entity` | gives `rftoolsstorage:modular_storage` a block entity with empty saved data (the module tier and the lock live in its compound; `Items` are the container's), and `rftoolsstorage:storage_scanner` one whose compound holds `energy`, `radius`, the list's `sortMode` and the `routable` star list (slice 12: one `{c: [I; x, y, z]}` compound a starred cell, upstream's shape; the key is absent until the first star); the storage's compound also carries the crafting pattern under `grid` (slice 15: nine stacks, cell 1 the top left, the output not saved) |
 | `right_click_block` (cancel) | install / insert / seal / withdraw, and the action-bar readout |
-| `register_commands` | `/rftoolsstorage info <pos>`, `lock <pos>`, `scan <pos> [query]`, `contents <pos> <target>` and `contents <pos> all` (two usages: a row's cell, and the list's "All routable" line as a literal), `radius <pos> <radius>`, `sort <pos> <mode>`, `routable <pos> <target> <on\|off>` (`block_pos`, `block_pos`, `word`), `export <pos> <current\|first>` (`block_pos`, `word`), `select <pos> <target>` (`block_pos`, `block_pos`), `order <pos> <target> <mode>` (`block_pos`, `block_pos`, `word`), `request <pos> <item> [<count>]` (`block_pos`, `item`, `integer`), `give <pos> <item> [single]` (`block_pos`, `item`, `word`) `insert <pos> <item> [<count>]` (`block_pos`, `item`, `integer`), `grid <pos>` / `grid <pos> clear` / `grid <pos> <cell> <item>` (three usages: the readback, the literal `clear`, and `integer` + `item`) and `craft <pos> <1\|4\|8\|stack>` (`block_pos`, `word`), `tablet <pos>` (`block_pos`) |
+| `register_commands` | `/rftoolsstorage info <pos>`, `lock <pos>`, `compact <pos>` (`block_pos`), `scan <pos> [query]`, `contents <pos> <target>` and `contents <pos> all` (two usages: a row's cell, and the list's "All routable" line as a literal), `radius <pos> <radius>`, `sort <pos> <mode>`, `routable <pos> <target> <on\|off>` (`block_pos`, `block_pos`, `word`), `export <pos> <current\|first>` (`block_pos`, `word`), `select <pos> <target>` (`block_pos`, `block_pos`), `order <pos> <target> <mode>` (`block_pos`, `block_pos`, `word`), `request <pos> <item> [<count>]` (`block_pos`, `item`, `integer`), `give <pos> <item> [single]` (`block_pos`, `item`, `word`) `insert <pos> <item> [<count>]` (`block_pos`, `item`, `integer`), `grid <pos>` / `grid <pos> clear` / `grid <pos> <cell> <item>` (three usages: the readback, the literal `clear`, and `integer` + `item`) and `craft <pos> <1\|4\|8\|stack>` (`block_pos`, `word`), `tablet <pos>` (`block_pos`) |
 | `run_mod_command` | their answers (the scan costs `rfPerRequest`; its optional `query` is the GUI list's search box — every word a case-insensitive name contains or `@modid` a namespace prefix, `getMatcher`; the radius is the GUI slider's 1..20; the request prices an explicit count at a tenth of `rfPerRequest`, checks the out slot and the buffer, pulls from the scanned inventories and gives the stack to the player, or leaves it in the out slot when there is no player; the give prices one item or a stack at the whole `rfPerRequest`, has **no** out slot, and pulls straight into the player in one transaction; the insert pushes the player's stack out, pricing the walk at one `rfPerInsert` and charging it **only when the stack emptied**; `routable` is the GUI's per-inventory star, saved under upstream's `routable` key — it starts empty, and only a starred cell is routed into; `contents` is the list's row contents view, `getInventoryForBlock`'s single-row branch for a cell and its `(-1, -1, -1)` "All routable" branch for `all` — the starred rows — over the saved sort, and **free**: a listing is not a request, so it never reads or spends the buffer; `grid` is the jar's ghost crafting pattern, saved under upstream's `grid` key and read back with the result `LevelRef::recipe_for` makes of it, its cells only writable while locked; `craft` is `StorageCraftingTools.craftItems` — the batch's count maths, the engine's recipe match, the player's inventory then the locked storage as sources (`InventoriesItemSource`'s order), every take and the give in one transaction, and a short cell refusing the whole batch with what is missing; `tablet` writes the scanner cell into the held tablet's `minecraft:custom_data` (`rftoolsstorage.scanner`, the shape `tablet_link` reads) after the dispatcher's `may_touch` gate at that cell, refusing a non-scanner cell or a held non-tablet) |
 | `block_entity_ticks` / `block_entity_tick` (BlockEntityPart) | the scanner ticks: the GUI input, then the automation input, each an `rfPerInsert` attempt into the **starred** scanned inventories (slice 6; the star filter is slice 12; the GUI slot's **export choice** is slice 13 — `current` sends it only into the selected inventory and does not fall through, `first` is the walk) |
 | `Registrar::block_container` | the scanner's three slots (`SLOT_IN` 0, `SLOT_OUT` 1, `SLOT_IN_AUTO` 2): automation inserts into the auto slot only, every slot extractable, no menu |
@@ -4089,6 +4094,175 @@ relaunch in the reopened grid. The scanner GUI's compact/cycle/visible-size
 stay `blocked(no list widget)` (slice 22), and the XNet access settings stay
 out (no XNet at the pin).
 
+## Slice 24 — the modular storage's compact (version 0.2.23)
+
+This slice closes slice 23's `### Next slice`: *"The **modular storage's
+compact** — the mod's real compact (slice 22's derivation):
+`GuiModularStorage`'s "z" button → `ModularStorageTileEntity.compact()`
+(`:332-347` at `fc1b18a7`): locked only; lift every non-empty stack out of
+the wrapper slots, clear them, re-insert each (merging equal stacks into
+fewer fuller slots), `setChanged()`. Carried as `/rftoolsstorage compact
+<pos>` over the storage's 100 slots in the slice 2/15 pattern."* The
+semantics were derived first (evidence:
+`ports/_shared/evidence/rftoolsstorage/compact-11cd443/verify-first.log`:
+`ModularStorageTileEntity.java`, `GuiModularStorage.java`,
+`storage/GlobalStorageItemWrapper.java`, `storage/StorageInfo.java` and
+NeoForge 1.21.1's `ItemHandlerHelper.java` at `fc1b18a7`, plus a jar
+class-string cross-check — `compact` in both classes, the jar being
+`rftoolsstorage-1.21-6.0.5.jar`, sha256 `4fe6241d…81e6`). The derivation
+corrected the proposal's arithmetic (deviation 29); the operation itself
+is carried whole, and slice 22's verdicts stand (the scanner GUI's
+compact/cycle/visible-size stay `blocked(no list widget)`; XNet access
+settings stay out).
+
+**Pin:** Horizon `11cd4438f756aa5ed1fb90802dfde0cf7a9e38be`, horizon-mixins
+`e59da9094f0c2fdda6c627fe9eff22dec6a906f0`, mod API 0.2, game 26.3.
+**Version 0.2.23.**
+
+### Derivation (compact() exact semantics, cited)
+
+| Piece | Upstream at `fc1b18a7` | Verdict |
+|---|---|---|
+| locked predicate | `compact()` returns at once `if (!isLocked())` (`ModularStorageTileEntity.java:333-335`); `isLocked()` is the saved data's `locked` (`:308-311`). The GUI button itself is enabled when the handler has slots (`GuiModularStorage.java:466`) and disabled with no module in the card slot (`:401-405`) — the lock is only the server check | **carried** — locked + module (the port never shows a module-less storage locked, deviation 9); unlocked refuses and writes nothing |
+| lift order | `for i in 0..globalWrapper.getSlots()`: collect each non-empty stack and `setStackInSlot(i, EMPTY)` at once (`:337-343`), in slot order | **carried** — `runtime::Storage::compact` lifts in slot order |
+| merge rule | each lifted stack goes through `ItemHandlerHelper.insertItem(wrapper, stack, false)` (`:344-346`, remainder discarded): NeoForge's walk feeds the remainder slot by slot (`ItemHandlerHelper.java:20-31`); the wrapper refuses a different kind (`!ItemStack.isSameItemSameComponents`, `GlobalStorageItemWrapper.java:137-139`), caps at `min(64, maxStackSize)` (`:106-108`, `:200-202`), and **tops up part-way** (`limit -= existing.count` `:141`, grow by the room left `:154`) | **carried** — the existing `Storage::insert` walk (top up, then empty slots) at each lifted stack's own cap; kind identity is `kind_of`'s item#damage#components |
+| slot cap | `getSlots()` is the module's `info.size()` (tier 0: 100); with no module `StorageInfo.EMPTY` (size 0) makes the wrapper fall back to ten empty slots, so compact lifts nothing | **carried** — the port's 100 declared slots; a module-less storage refuses with no write (unit-tested) |
+| persistence | `setChanged()` at the end (`:347`); the wrapper also saves its world store on each write (`onContentsChanged` `:78-88`) | **carried** — one transaction writes the merged slots back and `write_storage` marks the block entity changed, so the result is in the chunk's `Items` (deviation 1's store) |
+
+No piece is `blocked(<symbol>)`: slot read/write in one transaction, the
+locked read and a per-kind stack cap all exist at the pin (the slice 2/15
+pattern), and the merge rule is the runtime's existing insert walk.
+
+### What the slice does
+
+- **The pure rule** (`runtime::Storage::compact` + `CompactPress` +
+  `compact_line`): a module-less storage answers `NoModule`, an unlocked
+  one `Unlocked`, and neither changes a slot; a locked one lifts every
+  non-empty stack in slot order (each with its own slot's cap from the
+  `limits` slice), clears, and re-inserts each in lift order, discarding
+  any remainder exactly as upstream discards `insertItem`'s return.
+- **The command** (`/rftoolsstorage compact <pos>`, `support::compact_readout`):
+  the dispatcher's `may_touch` gate (operator or within reach, as `lock`)
+  runs first; then the storage is read through `read_storage`, the per-slot
+  caps come from `max_stack_of`, the pure rule runs, and a compacted
+  storage is written back in **one transaction** (`write_storage`, the
+  slice 15 pattern — the moved stacks keep the templates they had, which
+  the equal-kind merge makes exact) or not at all. A barrel answers
+  `not a modular storage`; the replies are `compacted`,
+  `lock the storage to compact` and `no module to compact`.
+- **The card slot is never touched**: the hundred storage slots are the
+  lift's whole range, as upstream's wrapper slots are (the module's own
+  slot is the container's card handler, not the wrapper).
+
+### Deviation this slice adds
+
+29. **The brief's concrete numbers corrected by the artefact, and the "z"
+    button carried as a command.** Slice 23's proposal (quoted above)
+    predicted stone `[10, 64, 20]` compacts to slot 0 = 30, slot 1 = 64.
+    The wrapper's partial top-up makes that unreachable: the lifted 64
+    tops slot 0 up by 54 (`limit -= existing.count`), its remainder 10
+    opens slot 1, and the lifted 20 tops slot 1 to 30 — upstream's result
+    is **[64, 30]**, total still 94 in two stacks, which is what the unit
+    tests and the e2e assert (the `[30, 64]` shape would need whole-stack
+    moves the wrapper does not make). The port follows the artefact and
+    records the correction here rather than reproducing the proposal's
+    arithmetic. The button's surface is the command, as every other GUI
+    control in this port (the pin's fixed slot layout has no button to
+    press; the name is the GUI's own `CMD_COMPACT`).
+
+**Changelog (0.2.23).** New `/rftoolsstorage compact <pos>` command: the
+modular storage GUI's compact button over its hundred slots. A locked
+storage lifts every stack and re-inserts them first-fit, merging equal
+stacks (same item and components, capped at the item's own stack size)
+into fewer fuller slots, written back in one transaction and saved with
+the block; an unlocked or module-less storage refuses and changes
+nothing.
+
+### Red → green
+
+Four runtime rules were written first and stubbed to the pre-slice
+behaviour (`compact` answering the refusal without merging,
+`compact_line` empty) and the suite run **before** implementing them
+(`compact-11cd443/slice24-red.log`): `93 passed; 3 failed`,
+`TEST_EXIT:101` — the lift/merge, per-kind-cap and reply-line tests (the
+refusal test passes on the stub, pinning the gate the red run must not
+break). Green: **96 passed** (92 + 4 runtime), `CLIPPY_EXIT:0`,
+`FMT_EXIT:0`.
+
+### In game (`ports/_shared/evidence/rftoolsstorage-e2e/`)
+
+| Leg | Log | Verdict |
+|---|---|---|
+| default, the launcher-built 0.2.23 package | `e2e-compact.log` | **PASS** + `EXIT:0` |
+| control (the same Nightly without the package) | `e2e-compact-control.log` | **FAIL** + `EXIT:1` (`{"error":"unknown item rftoolsstorage:storage_scanner"}`) |
+| `SELFTEST=compact` (also `COMPACT_SELFTEST=1`) | `e2e-compact-selftest.log` | **FAIL** + `EXIT:1` — asserts the compact did NOT merge |
+
+The new legs (lines in `e2e-compact.log`): a locked storage seeded through
+`Items` with stone 10 (slot 0), 64 (slot 1), 20 (slot 2) and the module in
+slot 100 reads `94/6400 minecraft:stone locked`; unlocked, the compact
+answers `lock the storage to compact` and the parsed `Items` list is
+byte-identical before and after
+(`[{count: 10, Slot: 0b, …}, {count: 64, Slot: 1b, …},
+{count: 20, Slot: 2b, …}, {count: 1, Slot: 100b, …}]`); locked again, it
+answers `compacted` and the parsed `Items` are
+`[{count: 64, Slot: 0b, id: "minecraft:stone"},
+{count: 30, Slot: 1b, id: "minecraft:stone"},
+{count: 1, Slot: 100b, id: "rftoolsstorage:storage_module0"}]`
+— slot 0 = 64, slot 1 = 30, slot 2 empty (no entry), the module kept, the
+total still 94 by the readout. After a relaunch the same `Items` parse,
+and the reopened menu's grid reads slot 300 = `minecraft:stone x64`,
+slot 301 = `minecraft:stone x30`, slot 302 empty, the card slot (400) =
+the module ×1. The inverted selftest asserts the compact did NOT merge.
+All earlier phases pass in the same run.
+
+### Coverage (the families this slice changes)
+
+| Family | State |
+|---|---|
+| `compact <pos>` on a locked storage: lift order, first-fit merge with partial top-up, caps, total preserved | **tested** — unit rules (merge, mixed kinds, components apart, per-kind caps, unstackable) and in game (parsed `Items` [64, 30] + readout 94) |
+| components equality (`isSameItemSameComponents`): same item, other components never merge | **tested (unit)** — `compact_lifts_in_slot_order_…`; in game only plain stone is seeded (a component-carrying stone needs a doctored stack the rig does not build) |
+| unlocked refusal: reply parsed, `Items` bit-identical | **tested** — unit (storage unchanged) and in game (full `Items` line compared) |
+| no-module refusal | **tested (unit)** — `compact_refuses_unlocked_and_moduleless_…`; not legged in game (a module-less storage's slots are hidden by deviation 9, so there is nothing observable to compare) |
+| card slot untouched by the compact | **tested** — module parsed in slot 100 before/after and in the reopened grid's slot 400 |
+| persistence: merged slots survive a relaunch in the reopened grid | **tested** — `Items` parsed after relaunch; menu slots 300/301/302 parsed |
+| a remainder that cannot fit is discarded (upstream's ignored return) | **tested by construction** — stacks that came out of capped slots always fit back; the unit cap tests reach the same shape |
+| the scanner GUI's compact/cycle/visible-size | **not ported** — `blocked(no list widget)`, slice 22 (unchanged) |
+
+### Traps this slice paid for
+
+1. **The proposal's arithmetic was wrong, and the unit test caught it
+   before the game did.** First-fit with partial top-up packs fuller
+   slots first: `[10, 64, 20]` is `[64, 30]`, never `[30, 64]`. Deriving
+   the wrapper's insert (not just `compact()`'s loop) is what stands
+   between a faithful port and a lookalike that merges whole stacks —
+   deviation 29 records it.
+2. **`host.transaction` flattens its closure's `Result`.** A closure
+   returning `Result<(), ()>` makes the transaction itself
+   `Result<(), ()>` (the `R` is the `Ok` type), so checking the write is
+   `.is_ok()` on the transaction, not a nested `is_ok_and` — the nested
+   form is a compile error the first build caught.
+
+### Next slice
+
+The **storage tiers 2–4 and the remote module re-derived at `11cd443`** —
+the families the gaps have carried since slice 1 as
+`blocked(container per block)` (deviation 4: the container is declared
+once per block, the menu type holds at most 256 slots) and, for their
+recipes, `blocked(copy_components recipe type)` (McJtyLib's recipe type
+the pin did not have). Re-derive both limits at this pin first (the
+`copy_components` census over the SDK and the recipe-type gate; whether
+a 200- or 300-slot container/menu now binds, with the card slot and the
+player's 36 beside it), then carry whichever tier the pin now expresses.
+The concrete assertion if tier 2 proves expressible: a
+`storage_module1` crafts in a real crafting table (result ×1 reaching
+the inventory, ingredients consumed), installs into a storage and lifts
+its capacity to 200 slots parsed from the readout — and if the limits
+stand, the slice records `blocked(<symbol>)` per piece with the pin
+evidence instead of building a lookalike beside the tier-1 block. The
+scanner GUI's compact/cycle/visible-size stay
+`blocked(no list widget)` (slice 22), and the XNet access settings stay
+out (no XNet at the pin).
+
 ## Verification
 
 Skills: superpowers/using-superpowers, writing-plans, test-driven-development, systematic-debugging, verification-before-completion; BeautifulRust/rust-best-practices, rust-port
@@ -4096,6 +4270,33 @@ Skills: superpowers/using-superpowers, writing-plans, test-driven-development, s
 Full evidence in [`VALIDATION.md`](VALIDATION.md); the e2e logs are in
 `ports/_shared/evidence/rftoolsstorage-e2e/` (the game legs) and
 `ports/_shared/evidence/rftoolsstorage/` (the ladder, package and fits).
+
+**Slice 24 — the modular storage's compact (2026-12-12, pin `11cd443`, version 0.2.23)**
+
+| Step | Command | Result |
+|---|---|---|
+| Derivation (verify-first) | upstream `ModularStorageTileEntity`/`GuiModularStorage`/`GlobalStorageItemWrapper`/`StorageInfo` + NeoForge `ItemHandlerHelper` at `fc1b18a7` + jar class strings + tree grep | all five pieces carried, cited per piece (`compact-11cd443/verify-first.log`); the brief's [30, 64] corrected to upstream's [64, 30] (deviation 29); clone deleted after recording |
+| Red proof (rules) | `cargo test` with `compact` stubbed to the refusal and `compact_line` empty | **FAILED. 93 passed; 3 failed**, `TEST_EXIT:101` (`compact-11cd443/slice24-red.log`) |
+| Runtime + glue tests | `cargo test` (slot, remote forwarded, `BUILD_LOCAL` unset) | **96 passed**, 0 failed, `TEST_EXIT:0` (`slice24-test.log`, `sdk-test.log` refreshed) |
+| Lints | `cargo clippy --all-targets -- -D warnings` (slot, remote forwarded) | `CLIPPY_EXIT:0`, 0 warnings (`slice24-clippy.log`) |
+| Formatting | `rustfmt --edition 2024 --check src/{lib,support,runtime}.rs` (slot, remote forwarded; the formatted tree is the local `rustfmt` pass after the first check's diffs) | `FMT_EXIT:0` (`slice24-fmt.log`) |
+| SDK gate | `cargo horizon-mod check` (`BUILD_LOCAL=1`, local) | `TREE_CHECK_EXIT:0` — *"uses 602 items of the API … Made for 11cd443."* (`slice24-tree-check.log`) |
+| Package | `rm -f Cargo.lock && cargo horizon-mod build`, twice in one slot run (`BUILD_LOCAL=1`, local) | **143,750 B**, SHA-256 `a86acbae74d1d936957ede44e8ddcd4c62d3520993a7e2a498b4a9e47cb2c140`, **`cmp`-identical** (`slice24-build.log`); README and manifest edited before the build, gate says `package matches the tree` |
+| Package check | `cargo horizon-mod check rftoolsstorage.hmod` | `rftoolsstorage 0.2.23 (native-mod, format native-1/11cd443…/e59da90…, for 26.3)`, **143,750 bytes**, `FILE_CHECK_EXIT:0` (`slice24-build.log`) |
+| Entries | `unzip -l rftoolsstorage.hmod` | **71 files**, no `Cargo.lock` |
+| fits, the pin | `cargo horizon-mod fits … --build 11cd4438…38be` | `11cd443  made for`, `FITS_PIN_EXIT:0` |
+| fits, another build | `cargo horizon-mod fits … --build 0b14f8ac…ca4` | `FITS_OTHER_EXIT:1` — items removed at that build; correctly refused |
+| launcher build | `BUILD_LOCAL=1 ports/tools/launcher-game.sh build rftoolsstorage` | exit 0, attempt 2 (`slice24-launcher-build.log`; attempt 1 hit a concurrent native build's lock) |
+| in game | `build-slot.sh e2e … -- bash tools/e2e.sh` (`CONTROL_GAME=`, `BUILD_LOCAL=1`) | **PASS** + `EXIT:0` (`rftoolsstorage-e2e/e2e-compact.log`) — compact legs parsed (seed [10, 64, 20] → refused unlocked bit-identical → [64, 30] + module kept, total 94 → relaunch + reopened grid 300/301), every earlier phase green in the same run |
+| control | the same leg on the Nightly without the package | **FAIL** + `EXIT:1` (`{"error":"unknown item rftoolsstorage:storage_scanner"}`) |
+| selftest | `SELFTEST=compact` (asserts the compact did NOT merge) | **FAIL** + `EXIT:1` — *"the compact merged stone [10, 64, 20] to slot0 64 / slot1 30 / slot2 0 (94 total, module kept), so this inverted assertion fails as it must"* |
+| e2e gate | `check-e2e-logs.py rftoolsstorage-e2e --strict` and `check-e2e-logs.py rftoolsstorage --strict` | `logs=81 ok=81` and `logs=11 ok=11`, both exit 0 |
+| slice gate | `check-slice.py rftoolsstorage --strict` | `ok rftoolsstorage: pin, ladder, both verdicts, notes`, exit 0 |
+| package gate | `verify-sdk-package.py rftoolsstorage` | `1/1 package(s) verified`, exit 0 (`package matches the tree`, `96 passed` via refreshed `sdk-test.log`, R9) |
+| recipe types | `check-recipe-types.py rftoolsstorage` | `rftoolsstorage: ok`, exit 0 |
+| skills gate | `check-skills.py --notes ports/rftoolsstorage --strict` | PASS |
+
+Scoped `BUILD_LOCAL=1` (local): horizon-mod check/build/fits, launcher build, e2e legs. Unit/clippy/fmt ran forwarded to the remote slot with `BUILD_LOCAL` unset.
 
 **Slice 23 — the scanner list's ordering controls (2026-12-12, pin `11cd443`, version 0.2.22)**
 

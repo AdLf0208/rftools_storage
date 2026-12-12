@@ -38,27 +38,27 @@ use mod_api::{
 };
 
 use crate::runtime::{
-    Batch, CraftPlan, Delivery, ExportMode, ExportRoute, Found, GiveAmount, Held, INSPECT_RANGE,
-    InjectSlot, InsertCharge, Kind, LEVEL_ADMINS, LockPress, OrderMove, PATTERN_CELLS,
-    RequestCharge, SAVED_RECIPES, SCANNER_AUTO_SLOT, SCANNER_IN_SLOT, SCANNER_MAX_ENERGY,
-    SCANNER_OUT_SLOT, SCANNER_RECEIVE_PER_TICK, SCANNER_RF_PER_INSERT, SCANNER_SLOTS, SLOT_LIMIT,
-    STORAGE_SCANNER, SavedRecipe, Slot, SortingMode, Storage, TARGET_RANGE, TabletTarget,
-    apply_order_move, card_accepts, carried_slot_in, clamp_radius, contents_line,
-    contents_refused_line, contents_row, craft_failed_line, craft_plan, craft_sets, crafted_line,
-    delivery_counts, empty_pattern_line, export_line, export_route, gave_line, give_amount,
-    give_nothing_line, give_price, in_scan_box, inject_plan, injectable_at, insert_amount,
-    insert_charge, insert_line, insert_nothing_line, insert_partial_line, insert_price,
-    is_modular_storage, is_routable, is_storage_scanner, loaded_recipe_line, lock_press,
-    matches_search, may_inspect, merge_counts, merge_saved_order, missing_line, module_id,
-    module_tier, no_power_line, no_recipe_line, no_routable_line, no_saved_recipe_line, order_line,
-    out_slot_room, pattern_line, pattern_locked_line, pattern_needs, request_amount,
-    request_charge, request_line, request_no_power_line, request_nothing_line,
-    request_out_slot_line, request_price, restored_count, routable_line, routing_target,
-    saved_recipes_line, scan_line, scan_positions, scanner_open, scanner_radius, search_name,
-    search_namespace, select_recipe, selection_line, slot_accepts, sort_found, spend_power, star,
-    store_recipe, stored_recipe_line, tablet_active_link, tablet_cycle_index, tablet_cycle_line,
-    tablet_link_line, tablet_link_list, tablet_linked_pos, tablet_list_append, tablet_rows,
-    tablet_stale_line, tablet_target, target_open,
+    Batch, CompactPress, CraftPlan, Delivery, ExportMode, ExportRoute, Found, GiveAmount, Held,
+    INSPECT_RANGE, InjectSlot, InsertCharge, Kind, LEVEL_ADMINS, LockPress, OrderMove,
+    PATTERN_CELLS, RequestCharge, SAVED_RECIPES, SCANNER_AUTO_SLOT, SCANNER_IN_SLOT,
+    SCANNER_MAX_ENERGY, SCANNER_OUT_SLOT, SCANNER_RECEIVE_PER_TICK, SCANNER_RF_PER_INSERT,
+    SCANNER_SLOTS, SLOT_LIMIT, STORAGE_SCANNER, SavedRecipe, Slot, SortingMode, Storage,
+    TARGET_RANGE, TabletTarget, apply_order_move, card_accepts, carried_slot_in, clamp_radius,
+    compact_line, contents_line, contents_refused_line, contents_row, craft_failed_line,
+    craft_plan, craft_sets, crafted_line, delivery_counts, empty_pattern_line, export_line,
+    export_route, gave_line, give_amount, give_nothing_line, give_price, in_scan_box, inject_plan,
+    injectable_at, insert_amount, insert_charge, insert_line, insert_nothing_line,
+    insert_partial_line, insert_price, is_modular_storage, is_routable, is_storage_scanner,
+    loaded_recipe_line, lock_press, matches_search, may_inspect, merge_counts, merge_saved_order,
+    missing_line, module_id, module_tier, no_power_line, no_recipe_line, no_routable_line,
+    no_saved_recipe_line, order_line, out_slot_room, pattern_line, pattern_locked_line,
+    pattern_needs, request_amount, request_charge, request_line, request_no_power_line,
+    request_nothing_line, request_out_slot_line, request_price, restored_count, routable_line,
+    routing_target, saved_recipes_line, scan_line, scan_positions, scanner_open, scanner_radius,
+    search_name, search_namespace, select_recipe, selection_line, slot_accepts, sort_found,
+    spend_power, star, store_recipe, stored_recipe_line, tablet_active_link, tablet_cycle_index,
+    tablet_cycle_line, tablet_link_line, tablet_link_list, tablet_linked_pos, tablet_list_append,
+    tablet_rows, tablet_stale_line, tablet_target, target_open,
 };
 
 /// The block this slice implements, exactly as the content declares it.
@@ -1726,6 +1726,44 @@ fn readout(storage: &Storage, max_stack: u32) -> String {
         return format!("{READOUT}unlocked — press the padlock to lock");
     }
     format!("{READOUT}{}", storage.summary(max_stack))
+}
+
+/// `/rftoolsstorage compact <pos>`: the modular storage GUI's "z" button
+/// (`GuiModularStorage` → `ModularStorageTileEntity.compact()`), locked only.
+/// The lift/clear/re-insert is computed by the pure rule over the slots as
+/// they stand and written back in one transaction (`write_storage`, which
+/// also marks the block entity changed, upstream's `setChanged()`); an
+/// unlocked or module-less storage refuses before anything is written.
+fn compact_readout(host: &mut dyn ServerHost, pos: [i32; 3]) -> String {
+    let block = block_id_at(&*host, pos);
+    if !is_modular_storage(&block) {
+        return format!("{block}: not a modular storage");
+    }
+    let Some(entity) = entity_at(&*host, pos) else {
+        return format!("{block}: not a modular storage");
+    };
+    adopt_legacy_module(host, entity);
+    adopt_carried(host, pos);
+    let before = read_slots(&*host, entity);
+    let data = entity.data(&*host);
+    let module = module_at(&*host, entity);
+    let mut storage = read_storage(&*host, data.as_ref(), &before, module.as_ref());
+    let limits: Vec<u32> = before
+        .iter()
+        .map(|slot| slot.as_ref().map_or(0, |stack| max_stack_of(&*host, stack)))
+        .collect();
+    let press = storage.compact(&limits);
+    if press != CompactPress::Compacted {
+        return format!("{block}: {}", compact_line(press));
+    }
+    let written = host
+        .transaction(|host, tx| write_storage(host, tx, entity, &storage, &before, None))
+        .is_ok();
+    if written {
+        format!("{block}: {}", compact_line(press))
+    } else {
+        format!("{block}: the compact could not be completed; nothing changed")
+    }
 }
 
 /// Answers in the acting player's action bar.
@@ -3892,6 +3930,9 @@ pub(crate) fn on_register_commands(event: &mut RegisterCommandsEvent<'_>) {
     event
         .commands
         .push(Command::new("rftoolsstorage lock <pos:block_pos>"));
+    event
+        .commands
+        .push(Command::new("rftoolsstorage compact <pos:block_pos>"));
     event.commands.push(Command::new(
         "rftoolsstorage scan <pos:block_pos> [query:text]",
     ));
@@ -3986,7 +4027,7 @@ pub(crate) fn on_run_mod_command(
     let Some(CommandArgumentValue::BlockPos(pos)) = event.command.argument("pos") else {
         feedback(
             host,
-            "usage: /rftoolsstorage info|lock|scan|contents|radius|sort|routable|export|select|order|request|give|insert|grid|craft|recipes|save|load|tablet <x> <y> <z> …",
+            "usage: /rftoolsstorage info|lock|compact|scan|contents|radius|sort|routable|export|select|order|request|give|insert|grid|craft|recipes|save|load|tablet <x> <y> <z> …",
         );
         return Flow::Cancel;
     };
@@ -4032,6 +4073,7 @@ pub(crate) fn on_run_mod_command(
                 (true, None) => format!("{block}: not a modular storage"),
             }
         }
+        "compact" => compact_readout(host, pos),
         "info" => {
             // A 0.2.2 block's module moves into the card slot on the first read,
             // so the readout and the menu agree from then on; a carried stash a

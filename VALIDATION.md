@@ -2,9 +2,10 @@
 
 Slice 1 (the `modular_storage` block with a tier-1 storage module).
 
-**Version 0.2.22 is the current SDK package (2026-12-12):** one flat `.hmod`, SDK
+**Version 0.2.23 is the current SDK package (2026-12-12):** one flat `.hmod`, SDK
 nightly `11cd4438f756aa5ed1fb90802dfde0cf7a9e38be`, mixins
-`e59da9094f0c2fdda6c627fe9eff22dec6a906f0`. **§0w is slice 23's evidence (the
+`e59da9094f0c2fdda6c627fe9eff22dec6a906f0`. **§0x is slice 24's evidence (the
+modular storage's compact)**; **§0w is slice 23's evidence (the
 scanner list's ordering controls)**; **§0v is slice 22's evidence (the
 scanner GUI list controls re-derived; no version change)**; **§0u is slice 21's
 evidence (the tablet hotbar cycle)**; **§0t is slice 20's evidence (the
@@ -30,6 +31,46 @@ history. The 0.2.x `tools/e2e.sh` runs on a launcher-built game
 Every command below ran through `ports/tools/build-slot.sh` (a lease per step);
 in 0.1.0 compile steps forwarded to the second machine and game legs ran locally
 because the script uses `--offscreen`.
+
+## 0x. The modular storage's compact — version 0.2.23 (2026-12-12, pin 11cd443)
+
+Slice 24 closes slice 23's next-slice gap (per-piece verdicts, deviation 29
+and traps in `notes.md`, "Slice 24"): `GuiModularStorage`'s "z" button →
+`ModularStorageTileEntity.compact()` at `fc1b18a7` (locked only; lift in
+slot order, clear, re-insert first-fit), derived first from the tile
+entity, the wrapper, `StorageInfo` and NeoForge's `ItemHandlerHelper`
+(evidence `compact-11cd443/verify-first.log`, clone deleted). All five
+pieces are carried — no `blocked(<symbol>)` verdicts:
+`/rftoolsstorage compact <pos>` over the hundred slots. The derivation
+corrected the proposal's [30, 64] to upstream's [64, 30] (the wrapper's
+partial top-up); slice 22's scanner verdicts stand.
+
+| Step | Command | Result | Log |
+|---|---|---|---|
+| derivation | upstream files at `fc1b18a7` + NeoForge helper + jar strings + tree grep | per-piece carried verdicts, cited; [64, 30] correction recorded; clone deleted | `verify-first.log` |
+| red proof (rules) | `cargo test` with `compact`/`compact_line` stubbed | **FAILED. 93 passed; 3 failed**, `TEST_EXIT:101` | `slice24-red.log` |
+| tests | `cargo test` (slot, remote forwarded) | **96 passed**, 0 failed, `TEST_EXIT:0` | `slice24-test.log` |
+| lints | `cargo clippy --all-targets -- -D warnings` (slot, remote forwarded) | `CLIPPY_EXIT:0`, 0 warnings | `slice24-clippy.log` |
+| format | `rustfmt --edition 2024 --check src/{lib,support,runtime}.rs` (slot, remote forwarded) | `FMT_EXIT:0` (first check listed wrap diffs, formatted, re-run green) | `slice24-fmt.log` |
+| SDK gate | `cargo horizon-mod check` (`BUILD_LOCAL=1`, local) | **TREE_CHECK_EXIT:0** — *"…uses 602 items of the API … Made for 11cd443."* | `slice24-tree-check.log` |
+| package | `rm -f Cargo.lock && cargo horizon-mod build`, twice in one slot run (`BUILD_LOCAL=1`, local) | **143,750 B**, SHA-256 `a86acbae74d1d936957ede44e8ddcd4c62d3520993a7e2a498b4a9e47cb2c140`, **`cmp`-identical** | `slice24-build.log` |
+| package check | `cargo horizon-mod check rftoolsstorage.hmod` | `rftoolsstorage 0.2.23 (native-mod, format native-1/11cd443…/e59da90…, for 26.3)`, **143,750 bytes**, `FILE_CHECK_EXIT:0` | `slice24-build.log` |
+| entries | `unzip -l rftoolsstorage.hmod` | **71 files**, no `Cargo.lock` | `slice24-build.log` |
+| fits, the pin | `cargo horizon-mod fits … --build 11cd4438…38be` | `11cd443  made for`, `FITS_PIN_EXIT:0` | `slice24-build.log` |
+| fits, another build | `cargo horizon-mod fits … --build 0b14f8ac…ca4` | **FITS_OTHER_EXIT:1** — items removed; correctly refused | `slice24-build.log` |
+| launcher build | `BUILD_LOCAL=1 ports/tools/launcher-game.sh build rftoolsstorage` | exit 0, attempt 2 (attempt 1: concurrent native build's lock) | `slice24-launcher-build.log` |
+| in game | `build-slot.sh e2e … -- bash tools/e2e.sh` (`CONTROL_GAME=`, `BUILD_LOCAL=1`) | **PASS** + `EXIT:0` — compact legs parsed (seed [10, 64, 20] → unlocked refusal bit-identical → [64, 30] parsed `Items`, total 94, module kept → relaunch + reopened grid slots 300/301), all earlier phases green same run | `rftoolsstorage-e2e/e2e-compact.log` |
+| control | the same leg on the Nightly without the package | **FAIL** + `EXIT:1` (`{"error":"unknown item rftoolsstorage:storage_scanner"}`) | `rftoolsstorage-e2e/e2e-compact-control.log` |
+| selftest | `SELFTEST=compact` (asserts the compact did NOT merge) | **FAIL** + `EXIT:1` — inverted assertion as required | `rftoolsstorage-e2e/e2e-compact-selftest.log` |
+| e2e gate | `check-e2e-logs.py rftoolsstorage-e2e --strict`; `check-e2e-logs.py rftoolsstorage --strict` | `logs=81 ok=81` and `logs=11 ok=11`, both exit 0 | — |
+| slice gate | `check-slice.py rftoolsstorage --strict` | `ok rftoolsstorage: pin, ladder, both verdicts, notes`, exit 0 | — |
+| package gate | `verify-sdk-package.py rftoolsstorage` | `1/1 package(s) verified`, exit 0 (`package matches the tree`, `96 passed` via refreshed `sdk-test.log`, R9) | — |
+| recipe types | `check-recipe-types.py rftoolsstorage` | `rftoolsstorage: ok`, exit 0 | — |
+| skills gate | `check-skills.py --notes ports/rftoolsstorage --strict` | PASS, exit 0 | — |
+
+Scoped `BUILD_LOCAL=1` steps: `cargo horizon-mod check/build/fits`, the
+launcher build, and the e2e legs. Unit tests, clippy and fmt ran forwarded
+to the remote slot with `BUILD_LOCAL` unset.
 
 ## 0w. The scanner list's ordering controls — version 0.2.22 (2026-12-12, pin 11cd443)
 
