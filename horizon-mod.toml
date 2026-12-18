@@ -1,6 +1,6 @@
 id = "rftoolsstorage"
 name = "RFTools Storage"
-version = "0.2.27"
+version = "0.2.29"
 description = """RFTools Storage for Horizon: the modular storage block and the storage scanner. A
 storage module in the storage's card slot sets its capacity (tier 1: 100 slots, one item kind a slot,
 64 a slot), and the block stores nothing until it is locked. A right click opens the storage's own
@@ -12,7 +12,9 @@ or gives a stack back. The storage scanner reads the inventories in a box around
 /rftoolsstorage scan <pos> [query] with what they hold (the GUI list's search: a word is a
 case-insensitive name contains, or @modid a namespace prefix), from its own 50,000 FE buffer,
 at a radius of 1 to 20
-(/rftoolsstorage radius <pos> <n>), and its tick pushes the stacks in its input slots (the player's
+(/rftoolsstorage radius <pos> <n>) -- its prices and delivery are the server config's
+[storagescanner] keys rfPerRequest, rfPerInsert and requestStraightToInventory (the rest of the
+jar's options are not carried) -- and its tick pushes the stacks in its input slots (the player's
 and the automation slot) into those inventories, a stack a tick at a time. /rftoolsstorage request
 <pos> <item> [<count>] pulls a kind out of those inventories and gives it to the player, a tenth of
 the scan's price for a count and the whole price for a stack, while /rftoolsstorage give
@@ -95,5 +97,5 @@ issues = "https://github.com/McJtyMods/RFToolsStorage/issues"
 
 [native]
 game = "26.3"
-horizon = "11cd4438f756aa5ed1fb90802dfde0cf7a9e38be"
+horizon = "7ec3f5b46c2cd06bff377e8080bffef3e7edff19"
 mixins = "e59da9094f0c2fdda6c627fe9eff22dec6a906f0"

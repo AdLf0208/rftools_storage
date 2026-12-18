@@ -32,9 +32,10 @@ pub mod runtime;
 mod support;
 
 use mod_api::{
-    self, BlockDropsEvent, Flow, Hooks, HostSide, LevelHost, MenuClickedEvent, MenuClosedEvent,
-    PlayerContainerOpenEvent, RegisterCommandsEvent, Registrar, RegistrationContext,
-    RightClickBlockEvent, RunModCommandEvent, ServerHost,
+    self, BlockDropsEvent, ConfigKind, ConfigLoadingEvent, ConfigReloadingEvent,
+    ConfigUnloadingEvent, Flow, Hooks, HostSide, LevelHost, MenuClickedEvent, MenuClosedEvent,
+    PlayerContainerOpenEvent, RegisterCommandsEvent, RegisterConfigsEvent, Registrar,
+    RegistrationContext, RightClickBlockEvent, RunModCommandEvent, ServerHost,
 };
 
 /// The mod holds no world state of its own: the storage is the block entity's
@@ -56,6 +57,47 @@ impl Hooks for Mod {
     /// A plain click opens the menu; a sneaking one is the quick gesture.
     fn right_click_block(&self, host: HostSide<'_>, event: &mut RightClickBlockEvent<'_>) -> Flow {
         support::on_right_click_block(host, event)
+    }
+
+    /// Register `rftoolsstorage-server.toml` as this mod's **Server** config:
+    /// the pin reads it before a world opens, from the world's
+    /// `serverconfig/` copy when there is one, else `config/`, writing the
+    /// default text there when it is missing. It carries only the scanner
+    /// keys this port acts on (`runtime::scanner_config_text`).
+    fn register_configs(&self, _host: HostSide, event: &mut RegisterConfigsEvent<'_>) {
+        event.configs.push(
+            mod_api::Config::new(
+                support::MOD_ID,
+                ConfigKind::Server,
+                &support::config_default_text(),
+            )
+            .file(support::CONFIG_FILE),
+        );
+    }
+
+    /// The game read a config: ours it is `rftoolsstorage`'s, so parse the
+    /// scanner settings. Every mod hears every config, so id and kind are
+    /// checked.
+    fn config_loading(&self, _host: HostSide, event: &mut ConfigLoadingEvent<'_>) {
+        if event.config.mod_id == support::MOD_ID && event.config.kind == ConfigKind::Server {
+            support::load_config(&event.config.text);
+        }
+    }
+
+    /// Our config file changed on disk (the game polls it once a second):
+    /// re-parse it, so an edited price reaches the next command.
+    fn config_reloading(&self, _host: HostSide, event: &mut ConfigReloadingEvent<'_>) {
+        if event.config.mod_id == support::MOD_ID && event.config.kind == ConfigKind::Server {
+            support::load_config(&event.config.text);
+        }
+    }
+
+    /// Our server config unloaded with its world: back to the defaults until
+    /// the next world's config loads.
+    fn config_unloading(&self, _host: &mut dyn ServerHost, event: &mut ConfigUnloadingEvent<'_>) {
+        if event.config.mod_id == support::MOD_ID && event.config.kind == ConfigKind::Server {
+            support::unload_config();
+        }
     }
 
     /// A broken storage's own item carries its contents (`BlockDropsEvent`): the

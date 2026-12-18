@@ -41,27 +41,27 @@ use crate::runtime::{
     Batch, CompactPress, CraftPlan, DUMP_CELLS, Delivery, ExportMode, ExportRoute, Found,
     GiveAmount, Held, INSPECT_RANGE, InjectSlot, InsertCharge, Kind, LEVEL_ADMINS, LockPress,
     OrderMove, PATTERN_CELLS, RequestCharge, SAVED_RECIPES, SCANNER_AUTO_SLOT, SCANNER_IN_SLOT,
-    SCANNER_MAX_ENERGY, SCANNER_OUT_SLOT, SCANNER_RECEIVE_PER_TICK, SCANNER_RF_PER_INSERT,
-    SCANNER_SLOTS, SLOT_LIMIT, STORAGE_SCANNER, SavedRecipe, Slot, SortingMode, Storage,
-    TARGET_RANGE, TabletTarget, apply_order_move, card_accepts, carried_slot_in, clamp_radius,
-    compact_line, contents_line, contents_refused_line, contents_row, craft_failed_line,
-    craft_plan, craft_sets, crafted_line, delivery_counts, dump_cell_line, dump_dumped_line,
-    dump_is_shown, dump_not_linked_line, dump_nothing_line, dump_set_cell, dump_tag_line,
-    empty_pattern_line, export_line, export_route, gave_line, give_amount, give_nothing_line,
-    give_price, in_scan_box, inject_plan, injectable_at, insert_amount, insert_charge, insert_line,
-    insert_nothing_line, insert_partial_line, insert_price, is_dump_module, is_modular_storage,
-    is_routable, is_storage_scanner, largest_tag, loaded_recipe_line, lock_press, matches_search,
-    may_inspect, merge_counts, merge_saved_order, missing_line, module_id, module_tier,
-    no_power_line, no_recipe_line, no_routable_line, no_saved_recipe_line, order_line,
-    out_slot_room, pattern_line, pattern_locked_line, pattern_needs, request_amount,
+    SCANNER_MAX_ENERGY, SCANNER_OUT_SLOT, SCANNER_RECEIVE_PER_TICK, SCANNER_SLOTS, SLOT_LIMIT,
+    STORAGE_SCANNER, SavedRecipe, ScannerConfig, Slot, SortingMode, Storage, TARGET_RANGE,
+    TabletTarget, apply_order_move, card_accepts, carried_slot_in, clamp_radius, compact_line,
+    contents_line, contents_refused_line, contents_row, craft_failed_line, craft_plan, craft_sets,
+    crafted_line, delivery_counts, dump_cell_line, dump_dumped_line, dump_is_shown,
+    dump_not_linked_line, dump_nothing_line, dump_set_cell, dump_tag_line, empty_pattern_line,
+    export_line, export_route, gave_line, give_amount, give_nothing_line, give_price, in_scan_box,
+    inject_plan, injectable_at, insert_amount, insert_charge, insert_line, insert_nothing_line,
+    insert_partial_line, insert_price, is_dump_module, is_modular_storage, is_routable,
+    is_storage_scanner, largest_tag, loaded_recipe_line, lock_press, matches_search, may_inspect,
+    merge_counts, merge_saved_order, missing_line, module_id, module_tier, no_power_line,
+    no_recipe_line, no_routable_line, no_saved_recipe_line, order_line, out_slot_room,
+    parse_scanner_config, pattern_line, pattern_locked_line, pattern_needs, request_amount,
     request_charge, request_line, request_no_power_line, request_nothing_line,
     request_out_slot_line, request_price, restored_count, routable_line, routing_target,
-    saved_recipes_line, scan_line, scan_positions, scanner_open, scanner_radius, search_name,
-    search_namespace, select_recipe, selection_line, slot_accepts, sort_found, sort_found_by_tag,
-    spend_power, star, store_recipe, stored_recipe_line, tablet_active_link, tablet_click,
-    tablet_click_explicit, tablet_cycle_index, tablet_cycle_line, tablet_link_line,
-    tablet_link_list, tablet_linked_pos, tablet_list_append, tablet_list_click, tablet_list_row,
-    tablet_rows, tablet_stale_line, tablet_target, target_open,
+    saved_recipes_line, scan_line, scan_positions, scanner_config_text, scanner_open,
+    scanner_radius, search_name, search_namespace, select_recipe, selection_line, slot_accepts,
+    sort_found, sort_found_by_tag, spend_power, star, store_recipe, stored_recipe_line,
+    tablet_active_link, tablet_click, tablet_click_explicit, tablet_cycle_index, tablet_cycle_line,
+    tablet_link_line, tablet_link_list, tablet_linked_pos, tablet_list_append, tablet_list_click,
+    tablet_list_row, tablet_rows, tablet_stale_line, tablet_target, target_open,
 };
 
 /// The block this slice implements, exactly as the content declares it.
@@ -71,6 +71,14 @@ const BE_TYPE: &str = "rftoolsstorage:storage_block_entity";
 /// The scanner's block-entity type: the scanner's own saved compound (its FE
 /// buffer and its scan radius) and nothing else.
 const SCANNER_BE_TYPE: &str = "rftoolsstorage:storage_scanner_block_entity";
+/// This mod's id, the namespace and the config owner's name.
+pub const MOD_ID: &str = "rftoolsstorage";
+
+/// The registered config's file name, relative to the game's `config/`
+/// folder (or a world's `serverconfig/`, where that copy was read): the
+/// pin's `<mod id>-server.toml` for this mod's `ConfigKind::Server` file.
+pub const CONFIG_FILE: &str = "rftoolsstorage-server.toml";
+
 /// The saved compound key of the scanner's radius (`StorageScannerData.radius`).
 const KEY_RADIUS: &str = "radius";
 /// The saved compound key of the scanner list's sort choice (`SortingMode`):
@@ -102,6 +110,40 @@ const KEY_INVENTORIES: &str = "inventories";
 /// The saved compound key of a machine's FE buffer: the name the game's own
 /// energy handler reads and writes (`ModEnergyBuffer`).
 const KEY_ENERGY: &str = "energy";
+
+/// The scanner settings in force: parsed from the loaded config by the
+/// `config_loading`/`config_reloading` hooks in `lib.rs`, read by every
+/// scanner path. A static because the block entity Parts are registered
+/// values the game owns, not the `Hooks` value.
+static SCANNER_SETTINGS: Mutex<ScannerConfig> = Mutex::new(ScannerConfig::DEFAULT);
+
+/// The scanner settings in force right now.
+pub fn scanner_settings() -> ScannerConfig {
+    *SCANNER_SETTINGS
+        .lock()
+        .expect("the settings slot is not poisoned")
+}
+
+/// Store the settings parsed from a loaded config file's text.
+pub fn load_config(text: &str) {
+    *SCANNER_SETTINGS
+        .lock()
+        .expect("the settings slot is not poisoned") = parse_scanner_config(text);
+}
+
+/// A server config unloaded (its world stopped): back to the defaults until
+/// the next world's config loads.
+pub fn unload_config() {
+    *SCANNER_SETTINGS
+        .lock()
+        .expect("the settings slot is not poisoned") = ScannerConfig::DEFAULT;
+}
+
+/// The default text registered for the config file: the carried keys at
+/// upstream's defaults.
+pub fn config_default_text() -> String {
+    scanner_config_text(ScannerConfig::DEFAULT)
+}
 /// The saved compound key of the installed module's tier. Only a block saved
 /// before the card slot (0.2.2) has it: [`adopt_legacy_module`] moves it into the
 /// slot, and every write clears it, so a removed module cannot come back.
@@ -1378,7 +1420,7 @@ fn dump_trigger_readout(host: &mut dyn ServerHost, source: &CommandSource) -> St
     if shown.is_empty() {
         return format!("{block}: {}", dump_nothing_line(stored));
     }
-    let price = insert_price();
+    let price = insert_price(scanner_settings().rf_per_insert);
     if stored >= price
         && !has_routable(host, Driver::Caller(source), linked, &routable, &candidates)
     {
@@ -3080,7 +3122,7 @@ fn scan_readout(
     };
     let data = entity.data(&*host);
     let stored = saved_count(data.as_ref(), KEY_ENERGY);
-    let Some(after) = spend_power(stored) else {
+    let Some(after) = spend_power(stored, scanner_settings().rf_per_request) else {
         return format!("{block}: {}", no_power_line(stored));
     };
     let radius = saved_radius(data.as_ref());
@@ -3283,7 +3325,7 @@ fn request_readout(
     let Some(wanted) = request_amount(explicit, max_stack) else {
         return format!("{block}: a request of 0 pulls nothing ({stored}/{SCANNER_MAX_ENERGY} FE)");
     };
-    let price = request_price(explicit.is_some());
+    let price = request_price(explicit.is_some(), scanner_settings().rf_per_request);
     if stored < price {
         return format!(
             "{block}: {}",
@@ -3336,6 +3378,7 @@ fn request_readout(
             amount: wanted,
             out_slot,
             out_count,
+            straight: scanner_settings().request_straight_to_inventory,
         },
         &entity,
     );
@@ -3370,6 +3413,9 @@ struct RequestWalk<'a> {
     amount: u32,
     out_slot: u32,
     out_count: u32,
+    /// `requestStraightToInventory`: deliver to the player (true, upstream's
+    /// default) or always into the out slot (false).
+    straight: bool,
 }
 
 /// Pulls up to [`RequestWalk::amount`] of the resource out of the scanned inventories
@@ -3393,6 +3439,7 @@ fn deliver_request(
         amount,
         out_slot,
         out_count,
+        straight,
     } = delivery;
     if amount == 0 {
         return None;
@@ -3426,8 +3473,11 @@ fn deliver_request(
         // pulled (`delivery_counts`); only the out-slot fallback carries the
         // slot's own stack on top of it.
         let (to_player, to_out) = delivery_counts(pulled, out_count);
+        // `requestStraightToInventory = false` sends everything to the out
+        // slot, as upstream's alternative does; a console has no player
+        // either way.
         let given = match source {
-            CommandSource::Player { player, .. } => {
+            CommandSource::Player { player, .. } if straight => {
                 let stack = resource.to_stack(to_player).ok_or(())?;
                 player.give_stack(host, stack).is_ok()
             }
@@ -3527,7 +3577,7 @@ fn give_readout(
     let max_stack = max_stack_of(&*host, requested);
     let item = requested.item().id(&*host);
     let wanted = give_amount(mode, max_stack);
-    let price = give_price();
+    let price = give_price(scanner_settings().rf_per_request);
     if stored < price {
         return format!(
             "{block}: {}",
@@ -3682,7 +3732,7 @@ fn insert_readout(
     let Some(wanted) = insert_amount(explicit, stack.count()) else {
         return format!("{block}: a count of 0 inserts nothing ({stored}/{SCANNER_MAX_ENERGY} FE)");
     };
-    let price = insert_price();
+    let price = insert_price(scanner_settings().rf_per_insert);
     if stored < price {
         return format!(
             "{block}: {}",
@@ -4594,7 +4644,8 @@ fn tick_scanner(
     let selected = saved_selection(data);
     let in_filled = items.get(SCANNER_IN_SLOT).is_some_and(Option::is_some);
     let auto_filled = items.get(SCANNER_AUTO_SLOT).is_some_and(Option::is_some);
-    let plan = inject_plan(stored, in_filled, auto_filled);
+    let settings = scanner_settings();
+    let plan = inject_plan(stored, in_filled, auto_filled, settings.rf_per_insert);
     if plan.is_empty() {
         return false;
     }
@@ -4624,7 +4675,7 @@ fn tick_scanner(
             InjectSlot::Auto => ExportRoute::Walk,
         };
         *cell = inject_stack(host, level, pos, &routable, &candidates, route, stack);
-        left = left.saturating_sub(SCANNER_RF_PER_INSERT);
+        left = left.saturating_sub(settings.rf_per_insert);
     }
     if let Tag::Compound(nbt) = saved
         && let Ok(left) = i32::try_from(left)

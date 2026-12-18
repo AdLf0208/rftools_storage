@@ -539,6 +539,116 @@ pub const SCANNER_RF_PER_REQUEST: u32 = 100;
 /// stack into a scanned inventory (carried for the automation slice).
 pub const SCANNER_RF_PER_INSERT: u32 = 20;
 
+/// The scanner's server options this port acts on: the keys of upstream's
+/// `[storagescanner]` section that have a carried consumer, kept as the pin's
+/// `ConfigKind::Server` file `rftoolsstorage-server.toml` (see `support`).
+/// The rest of upstream's section is `blocked(<symbol>)` per key in `notes.md`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ScannerConfig {
+    /// `rfPerRequest`: what one readout, give or whole-stack request costs;
+    /// an explicit request count costs a tenth of it.
+    pub rf_per_request: u32,
+    /// `rfPerInsert`: what one inject attempt or screen insert costs.
+    pub rf_per_insert: u32,
+    /// `requestStraightToInventory`: a request goes straight into the
+    /// player's inventory (upstream's default) instead of the out slot.
+    pub request_straight_to_inventory: bool,
+}
+
+impl ScannerConfig {
+    /// Upstream's defaults, the ones the constants above name.
+    pub const DEFAULT: Self = Self {
+        rf_per_request: SCANNER_RF_PER_REQUEST,
+        rf_per_insert: SCANNER_RF_PER_INSERT,
+        request_straight_to_inventory: true,
+    };
+}
+
+impl Default for ScannerConfig {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+/// The default text registered for `rftoolsstorage-server.toml`: upstream's
+/// section and the three carried keys at their defaults. Only this port's
+/// acting subset is written; a key the file omits keeps its default.
+#[must_use]
+pub fn scanner_config_text(config: ScannerConfig) -> String {
+    format!(
+        "# RFTools Storage server settings, carried from upstream's [storagescanner] section.\n\
+         # Only the keys this port acts on are here; notes.md records the rest as blocked.\n\
+         [storagescanner]\n\
+         rfPerRequest = {}\n\
+         rfPerInsert = {}\n\
+         requestStraightToInventory = {}\n",
+        config.rf_per_request, config.rf_per_insert, config.request_straight_to_inventory
+    )
+}
+
+/// Parses a config file's text: `key = value` lines under `[storagescanner]`,
+/// `#` comments, upstream's ranges (an int is clamped to `0..=i32::MAX`).
+/// Unknown keys, other sections and malformed values keep the defaults, as a
+/// hand-edited file should degrade.
+#[must_use]
+pub fn parse_scanner_config(text: &str) -> ScannerConfig {
+    let mut config = ScannerConfig::DEFAULT;
+    let mut section = "";
+    for line in text.lines() {
+        let line = line.split('#').next().unwrap_or("").trim();
+        if line.is_empty() {
+            continue;
+        }
+        if let Some(name) = line
+            .strip_prefix('[')
+            .and_then(|line| line.strip_suffix(']'))
+        {
+            section = name.trim();
+            continue;
+        }
+        if section != "storagescanner" {
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        match key.trim() {
+            "rfPerRequest" => {
+                if let Some(parsed) = config_int(value) {
+                    config.rf_per_request = parsed;
+                }
+            }
+            "rfPerInsert" => {
+                if let Some(parsed) = config_int(value) {
+                    config.rf_per_insert = parsed;
+                }
+            }
+            "requestStraightToInventory" => {
+                if let Some(parsed) = config_bool(value) {
+                    config.request_straight_to_inventory = parsed;
+                }
+            }
+            _ => {}
+        }
+    }
+    config
+}
+
+/// A config int inside upstream's `defineInRange(0, i32::MAX)`.
+fn config_int(value: &str) -> Option<u32> {
+    let parsed: i64 = value.trim().parse().ok()?;
+    Some(u32::try_from(parsed.clamp(0, i64::from(i32::MAX))).unwrap_or(0))
+}
+
+/// A config boolean, exactly `true` or `false`.
+fn config_bool(value: &str) -> Option<bool> {
+    match value.trim() {
+        "true" => Some(true),
+        "false" => Some(false),
+        _ => None,
+    }
+}
+
 /// `StorageScannerData.DEFAULT.radius`: one, a 3 x 3 x 3 box around the block.
 pub const SCANNER_DEFAULT_RADIUS: i32 = 1;
 
@@ -581,11 +691,11 @@ pub fn scan_positions(centre: [i32; 3], radius: i32) -> Vec<[i32; 3]> {
     positions
 }
 
-/// What a scan costs off `stored`: the buffer after it, or none when it cannot
-/// pay [`SCANNER_RF_PER_REQUEST`].
+/// What a scan costs off `stored` at `price`: the buffer after it, or none
+/// when it cannot pay.
 #[must_use]
-pub fn spend_power(stored: u32) -> Option<u32> {
-    stored.checked_sub(SCANNER_RF_PER_REQUEST)
+pub fn spend_power(stored: u32, price: u32) -> Option<u32> {
+    stored.checked_sub(price)
 }
 
 /// One kind the scan found, with the count of it in every inventory together.
@@ -883,17 +993,17 @@ impl InjectSlot {
 /// the automation slot back too rather than borrowing from the next tick's price.
 /// `stored` is the buffer at the start of the tick.
 #[must_use]
-pub fn inject_plan(stored: u32, in_filled: bool, auto_filled: bool) -> Vec<InjectSlot> {
+pub fn inject_plan(stored: u32, in_filled: bool, auto_filled: bool, price: u32) -> Vec<InjectSlot> {
     let mut plan = Vec::new();
     let mut budget = stored;
     for (slot, filled) in [(InjectSlot::In, in_filled), (InjectSlot::Auto, auto_filled)] {
         if !filled {
             continue;
         }
-        if budget < SCANNER_RF_PER_INSERT {
+        if budget < price {
             break;
         }
-        budget -= SCANNER_RF_PER_INSERT;
+        budget -= price;
         plan.push(slot);
     }
     plan
@@ -1197,11 +1307,11 @@ pub fn order_line(at: [i32; 3], mv: OrderMove) -> String {
 /// count is a tenth of `rfPerRequest` ("Less RF usage for requesting less
 /// items"), while a request with no count (upstream's `amount == -1`, a whole
 /// stack) is the full price.
-pub fn request_price(explicit: bool) -> u32 {
+pub fn request_price(explicit: bool, per_request: u32) -> u32 {
     if explicit {
-        SCANNER_RF_PER_REQUEST / 10
+        per_request / 10
     } else {
-        SCANNER_RF_PER_REQUEST
+        per_request
     }
 }
 
@@ -1319,8 +1429,8 @@ pub enum GiveAmount {
 /// What a give costs: `rfPerRequest`, the whole price, whether it hands over one item
 /// or a stack. `giveToPlayerFromScreen` spends exactly one `rfPerRequest` after a give
 /// that took something; the tenth-price mode belongs to `requestStack` alone.
-pub fn give_price() -> u32 {
-    SCANNER_RF_PER_REQUEST
+pub fn give_price(per_request: u32) -> u32 {
+    per_request
 }
 
 /// How many items a give asks for: `cnt = single ? 1 : stack.getMaxStackSize()`,
@@ -1349,8 +1459,8 @@ pub fn give_nothing_line(stored: u32, item: &str) -> String {
 /// player handed over went in whole**. `injectStackFromScreen` charges after
 /// `stack.isEmpty()`; a partial insert is free, its remainder staying with the
 /// player.
-pub fn insert_price() -> u32 {
-    SCANNER_RF_PER_INSERT
+pub fn insert_price(per_insert: u32) -> u32 {
+    per_insert
 }
 
 /// How many items the screen insert asks for: the stack the player hands over, or
@@ -1943,10 +2053,7 @@ pub fn tablet_link_line(block: &str, at: [i32; 3]) -> String {
 /// hand-edited component, and the complete cells before it still name links.
 #[must_use]
 pub fn tablet_link_list(values: &[i32]) -> Vec<[i32; 3]> {
-    values
-        .chunks_exact(3)
-        .map(|cell| [cell[0], cell[1], cell[2]])
-        .collect()
+    values.as_chunks::<3>().0.to_vec()
 }
 
 /// Append a newly linked cell to the tablet's list, or make an already-listed
@@ -2651,10 +2758,116 @@ mod tests {
         assert_eq!(SCANNER_RECEIVE_PER_TICK, 500);
         assert_eq!(SCANNER_RF_PER_REQUEST, 100);
         assert_eq!(SCANNER_RF_PER_INSERT, 20);
-        assert_eq!(spend_power(0), None, "an empty buffer scans nothing");
-        assert_eq!(spend_power(99), None, "one short is still no scan");
-        assert_eq!(spend_power(100), Some(0), "the last 100 buy one scan");
-        assert_eq!(spend_power(5_000), Some(4_900), "a scan takes its price");
+        assert_eq!(
+            spend_power(0, SCANNER_RF_PER_REQUEST),
+            None,
+            "an empty buffer scans nothing"
+        );
+        assert_eq!(
+            spend_power(99, SCANNER_RF_PER_REQUEST),
+            None,
+            "one short is still no scan"
+        );
+        assert_eq!(
+            spend_power(100, SCANNER_RF_PER_REQUEST),
+            Some(0),
+            "the last 100 buy one scan"
+        );
+        assert_eq!(
+            spend_power(5_000, SCANNER_RF_PER_REQUEST),
+            Some(4_900),
+            "a scan takes its price"
+        );
+    }
+
+    #[test]
+    fn the_scanner_config_defaults_are_upstreams() {
+        // StorageScannerConfiguration on NeoForge's SERVER spec.
+        let config = ScannerConfig::default();
+        assert_eq!(config.rf_per_request, 100);
+        assert_eq!(config.rf_per_insert, 20);
+        assert!(config.request_straight_to_inventory);
+    }
+
+    #[test]
+    fn the_scanner_config_reads_its_section() {
+        let text = "\
+# a hand-edited file
+[storagescanner]
+rfPerRequest = 250   # more expensive
+rfPerInsert = 30
+requestStraightToInventory = false
+";
+        let config = parse_scanner_config(text);
+        assert_eq!(config.rf_per_request, 250);
+        assert_eq!(config.rf_per_insert, 30);
+        assert!(!config.request_straight_to_inventory);
+    }
+
+    #[test]
+    fn the_scanner_config_keeps_defaults_for_other_sections_unknown_keys_and_bad_values() {
+        let text = "\
+[storage]
+rfPerRequest = 999
+[storagescanner]
+rfPerRequest = -5
+rfPerInsert = not a number
+requestStraightToInventory = maybe
+unrelated = 1
+this line has no assignment
+";
+        let config = parse_scanner_config(text);
+        assert_eq!(
+            config.rf_per_request, 0,
+            "an out-of-range int clamps into upstream's 0..=MAX"
+        );
+        assert_eq!(
+            config.rf_per_insert, 20,
+            "a malformed int keeps the default"
+        );
+        assert!(
+            config.request_straight_to_inventory,
+            "a malformed bool keeps the default"
+        );
+        let huge = parse_scanner_config("[storagescanner]\nrfPerRequest = 99999999999\n");
+        assert_eq!(huge.rf_per_request, i32::MAX as u32);
+    }
+
+    #[test]
+    fn the_scanner_config_text_round_trips() {
+        assert_eq!(
+            parse_scanner_config(&scanner_config_text(ScannerConfig::DEFAULT)),
+            ScannerConfig::DEFAULT
+        );
+        let edited = ScannerConfig {
+            rf_per_request: 7,
+            rf_per_insert: 0,
+            request_straight_to_inventory: false,
+        };
+        assert_eq!(parse_scanner_config(&scanner_config_text(edited)), edited);
+    }
+
+    #[test]
+    fn a_scan_costs_the_configured_request_price() {
+        assert_eq!(spend_power(5_000, 250), Some(4_750));
+        assert_eq!(
+            spend_power(249, 250),
+            None,
+            "one short of the configured price"
+        );
+        assert_eq!(
+            request_price(true, 250),
+            25,
+            "a tenth of the configured price"
+        );
+        assert_eq!(request_price(false, 250), 250);
+        assert_eq!(give_price(250), 250);
+        assert_eq!(insert_price(30), 30);
+        assert_eq!(
+            inject_plan(5_000, true, true, 30),
+            vec![InjectSlot::In, InjectSlot::Auto]
+        );
+        assert_eq!(inject_plan(29, true, true, 30), Vec::new());
     }
 
     #[test]
@@ -2713,42 +2926,42 @@ mod tests {
         assert_eq!(InjectSlot::Auto.index(), SCANNER_AUTO_SLOT);
         assert_eq!(SCANNER_RF_PER_INSERT, 20, "one attempt costs rfPerInsert");
         assert_eq!(
-            inject_plan(5_000, false, false),
+            inject_plan(5_000, false, false, SCANNER_RF_PER_INSERT),
             Vec::new(),
             "nothing to route costs nothing"
         );
         assert_eq!(
-            inject_plan(5_000, true, false),
+            inject_plan(5_000, true, false, SCANNER_RF_PER_INSERT),
             vec![InjectSlot::In],
             "the GUI slot is the tick's first step"
         );
         assert_eq!(
-            inject_plan(5_000, false, true),
+            inject_plan(5_000, false, true, SCANNER_RF_PER_INSERT),
             vec![InjectSlot::Auto],
             "with the GUI slot empty the auto slot gets the first price"
         );
         assert_eq!(
-            inject_plan(40, true, true),
+            inject_plan(40, true, true, SCANNER_RF_PER_INSERT),
             vec![InjectSlot::In, InjectSlot::Auto],
             "two filled slots are two attempts in one tick"
         );
         assert_eq!(
-            inject_plan(20, true, true),
+            inject_plan(20, true, true, SCANNER_RF_PER_INSERT),
             vec![InjectSlot::In],
             "one price buys one attempt: the auto slot waits for the next tick"
         );
         assert_eq!(
-            inject_plan(19, true, true),
+            inject_plan(19, true, true, SCANNER_RF_PER_INSERT),
             Vec::new(),
             "one short is no attempt at all"
         );
         assert_eq!(
-            inject_plan(0, true, false),
+            inject_plan(0, true, false, SCANNER_RF_PER_INSERT),
             Vec::new(),
             "an empty buffer routes nothing"
         );
         assert_eq!(
-            inject_plan(19, false, true),
+            inject_plan(19, false, true, SCANNER_RF_PER_INSERT),
             Vec::new(),
             "a buffer that cannot pay stops the tick before the auto slot"
         );
@@ -2781,9 +2994,13 @@ mod tests {
     fn a_request_with_a_count_costs_a_tenth_and_the_default_asks_a_whole_stack() {
         // `requestStack`: `rf = rfPerRequest; if (amount >= 0) rf /= 10; if (amount
         // == -1) amount = requested.getMaxStackSize();`
-        assert_eq!(request_price(true), 10, "an explicit count is cheaper");
         assert_eq!(
-            request_price(false),
+            request_price(true, SCANNER_RF_PER_REQUEST),
+            10,
+            "an explicit count is cheaper"
+        );
+        assert_eq!(
+            request_price(false, SCANNER_RF_PER_REQUEST),
             100,
             "a whole-stack request is the full price"
         );
@@ -2953,15 +3170,19 @@ mod tests {
     fn a_give_is_the_full_price_whether_it_hands_over_one_item_or_a_stack() {
         // `giveToPlayerFromScreen`: one `consumeEnergy(rfPerRequest)` after a give that
         // took something, whatever `single` is; `cnt = {single ? 1 : the stack size}`.
-        assert_eq!(give_price(), 100, "a give is rfPerRequest");
         assert_eq!(
-            give_price(),
-            request_price(false),
+            give_price(SCANNER_RF_PER_REQUEST),
+            100,
+            "a give is rfPerRequest"
+        );
+        assert_eq!(
+            give_price(SCANNER_RF_PER_REQUEST),
+            request_price(false, SCANNER_RF_PER_REQUEST),
             "a give costs what a whole-stack request costs"
         );
         assert_ne!(
-            give_price(),
-            request_price(true),
+            give_price(SCANNER_RF_PER_REQUEST),
+            request_price(true, SCANNER_RF_PER_REQUEST),
             "a give has no tenth-price mode"
         );
         assert_eq!(give_amount(GiveAmount::Single, 64), 1, "single is one item");
@@ -2977,12 +3198,22 @@ mod tests {
             "never past SLOT_LIMIT"
         );
         assert_eq!(
-            request_charge(5_000, give_price(), 64, Delivery::Delivered),
+            request_charge(
+                5_000,
+                give_price(SCANNER_RF_PER_REQUEST),
+                64,
+                Delivery::Delivered
+            ),
             RequestCharge::Paid(4_900),
             "a give of 64 off 5,000 leaves 4,900"
         );
         assert_eq!(
-            request_charge(99, give_price(), 64, Delivery::Delivered),
+            request_charge(
+                99,
+                give_price(SCANNER_RF_PER_REQUEST),
+                64,
+                Delivery::Delivered
+            ),
             RequestCharge::NoPower,
             "the price is checked before anything is pulled"
         );
@@ -3005,24 +3236,28 @@ mod tests {
         // `injectStackFromScreen`: `if (getStoredPower() < rfPerInsert) return stack;`
         // then `stack = injectStackInternal(...); if (stack.isEmpty())
         // consumeEnergy(rfPerInsert);` — a partial insert spends nothing.
-        assert_eq!(insert_price(), 20, "an insert is rfPerInsert");
         assert_eq!(
-            insert_charge(5_000, insert_price(), true),
+            insert_price(SCANNER_RF_PER_INSERT),
+            20,
+            "an insert is rfPerInsert"
+        );
+        assert_eq!(
+            insert_charge(5_000, insert_price(SCANNER_RF_PER_INSERT), true),
             InsertCharge::Paid(4_980),
             "the whole stack emptied -> one rfPerInsert"
         );
         assert_eq!(
-            insert_charge(5_000, insert_price(), false),
+            insert_charge(5_000, insert_price(SCANNER_RF_PER_INSERT), false),
             InsertCharge::Free(5_000),
             "a partial insert is free"
         );
         assert_eq!(
-            insert_charge(19, insert_price(), true),
+            insert_charge(19, insert_price(SCANNER_RF_PER_INSERT), true),
             InsertCharge::NoPower,
             "19 FE cannot pay one insert, and the check is before the walk"
         );
         assert_eq!(
-            insert_charge(20, insert_price(), true),
+            insert_charge(20, insert_price(SCANNER_RF_PER_INSERT), true),
             InsertCharge::Paid(0),
             "20 FE pays exactly one insert"
         );
@@ -4340,7 +4575,10 @@ mod tests {
             "a stack click carries no explicit count (amount -1)"
         );
         assert_eq!(
-            request_price(tablet_click_explicit(TabletClick::Stack).is_some()),
+            request_price(
+                tablet_click_explicit(TabletClick::Stack).is_some(),
+                SCANNER_RF_PER_REQUEST,
+            ),
             SCANNER_RF_PER_REQUEST,
             "a stack click pays the full rfPerRequest"
         );
@@ -4355,7 +4593,10 @@ mod tests {
             "a single click's explicit count is one (amount 1)"
         );
         assert_eq!(
-            request_price(tablet_click_explicit(TabletClick::Single).is_some()),
+            request_price(
+                tablet_click_explicit(TabletClick::Single).is_some(),
+                SCANNER_RF_PER_REQUEST,
+            ),
             SCANNER_RF_PER_REQUEST / 10,
             "a single click pays the tenth price"
         );

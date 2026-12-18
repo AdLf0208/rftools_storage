@@ -58,16 +58,16 @@
 #
 # Since the SDK migration (2026-11-18) the mod is one flat `.hmod` the launcher
 # compiles into the game, so GAME must name a game the launcher built with it:
-#   ports/tools/launcher-game.sh build rftoolsstorage
-#   eval "$(ports/tools/launcher-game.sh env rftoolsstorage)"
+#   ports/tools/gh-slice.sh prepare (hosted) rftoolsstorage
+#   eval "$(ports/tools/hosted workflow env (gh-slice.sh) rftoolsstorage)"
 #   build-slot.sh run --job e2e-rftoolsstorage --port ports/rftoolsstorage --step e2e -- bash tools/e2e.sh
 # The retired `--dev-mod` and the embedded legs (one `.hnmod` writing its own
 # content out) are gone with the format; the scenario, the counterfactual and the
 # selftest remain.
 set -euo pipefail
 
-CLONE=/home/adlf/Desktop/all_the_mods_10_rust_rewrite
-PORT=$CLONE/ports/rftoolsstorage
+CLONE=${CLONE:-$PWD}
+PORT=${PORT:-$CLONE}
 SHARED=$CLONE/ports/_shared/bin/horizon-1d63e0a5
 # A launcher-built `horizon-ctl` from the same build as GAME is the safe choice;
 # the shared one speaks the same control protocol at this pin.
