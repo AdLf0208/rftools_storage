@@ -40,6 +40,17 @@ give-from-screen path, which never uses the out slot. `/rftoolsstorage insert
 <x> <y> <z> <item> [n]` is the screen's insert button: it pushes a stack out of
 the player's inventory into those inventories and charges one `rfPerInsert`, but
 **only when the stack went in whole** — a partial insert is free.
+
+**The scanner's config.** `rftoolsstorage-server.toml` (the pin's
+`ConfigKind::Server` file, upstream's `[storagescanner]` section) carries the
+three keys this port acts on: `rfPerRequest` (default 100), `rfPerInsert` (20)
+and `requestStraightToInventory` (true). The game writes the defaults when the
+file is missing and re-reads it when it changes, so an edit reaches the next
+command; with the last set to false a request's stack goes to the scanner's out
+slot instead of the player. The rest of the jar's options are recorded in
+`notes.md` as not carried: the buffer's maximum and receive rate are fixed when
+the block registers, the Screen modules are not ported, and the client GUI
+options have no GUI here.
 `/rftoolsstorage sort <x> <y> <z> <mode>` is the GUI list's order (`Amount+`,
 `Amount-`, `Mod`, `Tag`, `Name`; `Tag` orders by each kind's largest tag, the
 tag with the most members), saved with the block. `/rftoolsstorage routable <x> <y> <z> <tx> <ty> <tz>
@@ -231,7 +242,7 @@ Evidence and the exact commands: [`VALIDATION.md`](VALIDATION.md).
 ## Layout
 
 ```
-horizon-mod.toml        the only manifest: id, version 0.2.25, api "0.2", side "both",
+horizon-mod.toml        the only manifest: id, version 0.2.29, api "0.2", side "both",
                         capabilities, [native] game/horizon/mixins
 Cargo.toml              one crate; horizon-mod-api from .horizon/sdk
 src/lib.rs              the one #[mod_api::horizon_mod] impl Hooks (register, right_click_block,
